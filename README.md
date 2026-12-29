@@ -45,18 +45,28 @@ npm test
    - **Share on LinkedIn** (`w_member_social`)
 3. Add your redirect URI (`https://your-domain/api/linkedin/callback`).
 4. Keep `LINKEDIN_DRY_RUN=true` until you verify your first draft and test post.
-5. Configure QStash schedules pointing to:
-   - `POST /api/internal/trends-ingest` (`0 */3 * * *` — 8 msgs/day)
-   - `POST /api/internal/scheduler-tick` (`*/15 * * * *` — 96 msgs/day)
+5. Configure QStash schedules (33 msgs/day baseline out of 1,000 free):
+   - `POST /api/internal/trends-ingest` (`0 */3 * * *` — 8 msgs/day, HN + GitHub)
+   - `POST /api/internal/scheduler-tick` (`0 * * * *` — 24 msgs/day, keeps Neon idle burn low)
    - `POST /api/internal/token-watchdog` (`0 4 * * *` — 1 msg/day)
-   - `POST /api/internal/storage-cleanup` (`0 5 * * *` — 1 msg/day)
+
+*(Zero Supabase Storage bucket and zero `storage-cleanup` cron needed — Satori renders PNG cards in memory inside `post-publish` and `/api/jobs/[id]/card-preview`.)*
+
+## Lean v1 Safety Gate (Fail-Closed)
+Every auto-generated draft must pass all 6 deterministic checks in `src/lib/gate.ts` before transitioning to `APPROVED` — any failure fails closed to `SKIPPED`:
+1. Valid Zod schema + plain text (no raw Markdown)
+2. Length `<= 3000` characters
+3. Zero banned cliché phrases + emoji cap (`<= 4`)
+4. Source grounding (includes canonical HN/GitHub URL, zero foreign invented URLs)
+5. Niche match + no repeat topic in last 30 days
+6. Daily cap (`<= 1 post/day`)
 
 ## Pages Included
 - `/` — Blue-sky marketing landing page with 3D fanned dashboard cards, source marquee, count-up stats, and capabilities carousel
-- `/login` & `/onboarding` — Auth.js v5 login (GitHub/Google) & 4-step setup wizard with live brand card preview
+- `/login` & `/onboarding` — Auth.js v5 login (GitHub OAuth) & 4-step setup wizard with live brand card preview
 - `/dashboard` — Token watchdog status, KPIs, Recent Posted History mini-feed, and live trend pool
-- `/queue` — Approval queue editor, plain-text character counter, and Publish Now / Approve / Skip controls
-- `/history` — Complete searchable Posted History with CSV export, LinkedIn permalinks, re-draft, timeout resolve, and on-demand Satori card re-rendering past the 7-day storage TTL
+- `/queue` — Draft review/edit & manual trigger controls
+- `/history` — Complete searchable Posted History with CSV export, LinkedIn permalinks, re-draft, timeout resolve, and on-demand in-memory Satori card previews
 - `/trends`, `/schedule`, `/settings`, `/privacy`, `/terms`
 
 ## License

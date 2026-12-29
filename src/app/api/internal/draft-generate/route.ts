@@ -1,35 +1,30 @@
 import { NextResponse } from 'next/server';
-import { and, desc, eq, gt, isNotNull } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   getDb,
   linkedinConnections,
   postJobs,
   trendTopics,
-  userAiCredentials,
   userPreferences,
   users,
 } from '@/db';
-import { decryptSecret } from '@/lib/crypto';
 import { enqueueInternalJob, verifyQStashRequest } from '@/lib/qstash';
 import { generatePostDraft } from '@/lib/ai/text';
-import { generatePostVisual } from '@/lib/ai/image';
 import { formatLinkedInPost } from '@/lib/linkedin/commentary';
-import { createSupabaseStorageAdapter } from '@/lib/storage';
-import { sendApprovalEmail } from '@/lib/email';
+import { evaluatePublishGate } from '@/lib/gate';
 import { createNotification } from '@/lib/notifications';
 
 const bodySchema = z.object({
   jobId: z.string().uuid(),
-  customTopic: z
-    .object({
-      title: z.string().min(4).max(200),
-      summary: z.string().max(600).default(''),
-      url: z.string().url(),
-    })
-    .optional(),
 });
 
+/**
+ * Lean v1 draft worker:
+ * - Single AI provider: Gemini Flash (gemini-2.0-flash)
+ * - Zero stored PNGs (Satori renders in memory inside post-publish & card-preview)
+ * - Fail-closed deterministic gate: pass ALL checks -> APPROVED, any fail -> SKIPPED + reason
+ */
 export async function POST(request: Request) {
   const rawBody = await request.text();
   const valid = await verifyQStashRequest(request, rawBody);
@@ -81,204 +76,172 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, status: 'PAUSED_AUTH_EXPIRED' });
   }
 
-  // Pick topic (custom topic override, pre-selected topicId, or best unseen trend matching user niches)
-  let topicTitle = parsed.data.customTopic?.title ?? '';
-  let topicSummary = parsed.data.customTopic?.summary ?? '';
-  let topicUrl = parsed.data.customTopic?.url ?? '';
-  let sourceNames: string[] = parsed.data.customTopic ? ['Custom URL'] : [];
-  let nicheTags: string[] = ['tech'];
-  let selectedTopicId: string | null = claimed.topicId;
+  // Enforce daily rate cap early before burning Gemini quota
+  const dayStartUtc = new Date();
+  dayStartUtc.setUTCHours(0, 0, 0, 0);
+  const todaysJobs = await db
+    .select({ id: postJobs.id })
+    .from(postJobs)
+    .where(
+      and(
+        eq(postJobs.userId, claimed.userId),
+        inArray(postJobs.status, ['APPROVED', 'PUBLISHING', 'PUBLISHED']),
+        gt(postJobs.updatedAt, dayStartUtc),
+      ),
+    );
+  const postsTodayCount = todaysJobs.length;
+  const dailyCap = 1;
 
-  if (!topicTitle) {
-    if (claimed.topicId) {
-      const [explicitTopic] = await db
-        .select()
-        .from(trendTopics)
-        .where(eq(trendTopics.id, claimed.topicId))
-        .limit(1);
-      if (explicitTopic) {
-        topicTitle = explicitTopic.title;
-        topicSummary = explicitTopic.summary;
-        topicUrl = explicitTopic.canonicalUrl;
-        sourceNames = explicitTopic.sources.map((s) => s.name);
-        nicheTags = explicitTopic.nicheTags;
-      }
-    }
-
-    if (!topicTitle) {
-      const recentPosted = await db
-        .select({ topicId: postJobs.topicId })
-        .from(postJobs)
-        .where(
-          and(
-            eq(postJobs.userId, claimed.userId),
-            isNotNull(postJobs.topicId),
-            gt(postJobs.createdAt, new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)),
-          ),
-        );
-      const excludedIds = new Set(recentPosted.map((r) => r.topicId).filter(Boolean));
-      const userNiches = new Set(prefs.niches.map((n) => n.toLowerCase()));
-
-      const candidates = await db
-        .select()
-        .from(trendTopics)
-        .where(gt(trendTopics.expiresAt, new Date()))
-        .orderBy(desc(trendTopics.score))
-        .limit(40);
-
-      const bestMatch =
-        candidates.find(
-          (c) => !excludedIds.has(c.id) && c.nicheTags.some((t) => userNiches.has(t.toLowerCase())),
-        ) ?? candidates.find((c) => !excludedIds.has(c.id));
-
-      if (!bestMatch) {
-        await db
-          .update(postJobs)
-          .set({ status: 'SKIPPED', lastError: 'No fresh trending topic available.', updatedAt: new Date() })
-          .where(eq(postJobs.id, claimed.id));
-        return NextResponse.json({ ok: true, skipped: true, reason: 'no_topic' });
-      }
-
-      selectedTopicId = bestMatch.id;
-      topicTitle = bestMatch.title;
-      topicSummary = bestMatch.summary;
-      topicUrl = bestMatch.canonicalUrl;
-      sourceNames = bestMatch.sources.map((s) => s.name);
-      nicheTags = bestMatch.nicheTags;
-    }
+  if (postsTodayCount >= dailyCap) {
+    const reason = `Daily post cap reached (${postsTodayCount}/${dailyCap}).`;
+    await db
+      .update(postJobs)
+      .set({
+        status: 'SKIPPED',
+        qualityIssues: [reason],
+        lastError: reason,
+        updatedAt: new Date(),
+      })
+      .where(eq(postJobs.id, claimed.id));
+    return NextResponse.json({ ok: true, status: 'SKIPPED', reasons: [reason] });
   }
 
-  // Resolve optional user BYOK credentials
-  const userCredRows = await db
-    .select()
-    .from(userAiCredentials)
-    .where(and(eq(userAiCredentials.userId, claimed.userId), eq(userAiCredentials.isValid, true)));
+  // Collect topics already used by this user in the last 30 days
+  const recentPosted = await db
+    .select({ topicId: postJobs.topicId, sourceUrl: postJobs.sourceUrlSnapshot })
+    .from(postJobs)
+    .where(
+      and(
+        eq(postJobs.userId, claimed.userId),
+        isNotNull(postJobs.topicId),
+        gt(postJobs.createdAt, new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)),
+      ),
+    );
+  const excludedIds = new Set(recentPosted.map((r) => r.topicId).filter(Boolean));
+  const userNiches = prefs.niches.map((n) => n.toLowerCase());
+  const userNicheSet = new Set(userNiches);
 
-  const credentials: {
-    geminiApiKey?: string;
-    groqApiKey?: string;
-    cloudflareAccountId?: string;
-    cloudflareApiToken?: string;
-  } = {};
-
-  for (const row of userCredRows) {
-    try {
-      const secret = decryptSecret(row.encryptedApiKey, row.encryptionKeyVersion);
-      if (row.provider === 'gemini') credentials.geminiApiKey = secret;
-      if (row.provider === 'groq') credentials.groqApiKey = secret;
-      if (row.provider === 'cloudflare') {
-        credentials.cloudflareApiToken = secret;
-        credentials.cloudflareAccountId = row.accountId ?? undefined;
-      }
-    } catch {
-      // Ignore corrupt BYOK key and fall back gracefully
-    }
+  let selectedTopic: typeof trendTopics.$inferSelect | undefined;
+  if (claimed.topicId) {
+    const [explicit] = await db
+      .select()
+      .from(trendTopics)
+      .where(eq(trendTopics.id, claimed.topicId))
+      .limit(1);
+    selectedTopic = explicit;
   }
+
+  if (!selectedTopic) {
+    const candidates = await db
+      .select()
+      .from(trendTopics)
+      .where(gt(trendTopics.expiresAt, new Date()))
+      .orderBy(desc(trendTopics.score))
+      .limit(40);
+
+    selectedTopic = candidates.find(
+      (c) => !excludedIds.has(c.id) && c.nicheTags.some((t) => userNicheSet.has(t.toLowerCase())),
+    );
+  }
+
+  if (!selectedTopic) {
+    const reason = 'No fresh non-repeat HN/GitHub topic matched user niches.';
+    await db
+      .update(postJobs)
+      .set({ status: 'SKIPPED', qualityIssues: [reason], lastError: reason, updatedAt: new Date() })
+      .where(eq(postJobs.id, claimed.id));
+    return NextResponse.json({ ok: true, status: 'SKIPPED', reasons: [reason] });
+  }
+
+  const sourceNames = selectedTopic.sources.map((s) => s.name);
+  const isRepeatTopic = Boolean(claimed.topicId && excludedIds.has(selectedTopic.id));
 
   try {
-    const { draft, providerUsed, qualityIssues } = await generatePostDraft({
-      topicTitle,
-      topicSummary,
-      topicUrl,
+    // Lean v1: strictly Gemini Flash (single provider)
+    if (!process.env.GEMINI_API_KEY) {
+      throw new Error('GEMINI_API_KEY is not configured.');
+    }
+
+    const { draft } = await generatePostDraft({
+      topicTitle: selectedTopic.title,
+      topicSummary: selectedTopic.summary,
+      topicUrl: selectedTopic.canonicalUrl,
       sourceNames,
-      nicheTags,
+      nicheTags: selectedTopic.nicheTags,
       tone: prefs.tone,
       customInstructions: prefs.customInstructions,
       bannedPhrases: prefs.bannedPhrases,
-      credentials,
+      credentials: { geminiApiKey: process.env.GEMINI_API_KEY },
     });
 
+    // Always include canonical source URL for deterministic grounding
     const formatted = formatLinkedInPost({
       hook: draft.hook,
       body: draft.body,
       cta: draft.cta,
       hashtags: draft.hashtags,
-      sourceUrl: topicUrl,
-      includeSourceLink: prefs.includeSourceLink,
+      sourceUrl: selectedTopic.canonicalUrl,
+      includeSourceLink: true,
     });
 
-    let imageUrl: string | null = null;
-    let imageStorageKey: string | null = null;
-    let imageExpiresAt: Date | null = null;
+    const gate = evaluatePublishGate({
+      content: formatted.plainText,
+      schemaValid: true,
+      containsUnverifiedClaim: draft.safetyCheck.containsUnverifiedClaim,
+      sourceUrl: selectedTopic.canonicalUrl,
+      topicNiches: selectedTopic.nicheTags,
+      userNiches,
+      isRepeatTopic,
+      postsTodayCount,
+      dailyPostCap: dailyCap,
+      bannedPhrases: prefs.bannedPhrases,
+    });
 
-    const visual = await generatePostVisual({
-      mode: prefs.imageMode,
-      category: nicheTags[0] ?? 'Tech',
-      headline: draft.cardHeadline,
-      subtext: draft.cardSubtext,
-      sourceLabel: sourceNames[0] ?? 'Trending Tech',
-      imagePrompt: draft.imagePrompt,
-      theme: prefs.brandTheme,
-      cloudflareAccountId: credentials.cloudflareAccountId,
-      cloudflareApiToken: credentials.cloudflareApiToken,
-    }).catch(() => null);
-
-    if (visual && process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
-      const storage = createSupabaseStorageAdapter();
-      const uploaded = await storage
-        .uploadImage(`cards/${claimed.userId}/${claimed.id}.png`, visual.bytes, visual.contentType)
-        .catch(() => null);
-      if (uploaded) {
-        imageUrl = uploaded.publicUrl;
-        imageStorageKey = uploaded.storageKey;
-        imageExpiresAt = uploaded.expiresAt;
-      }
-    }
-
-    const flagged = draft.safetyCheck.containsUnverifiedClaim || qualityIssues.length > 0;
-    const nextStatus =
-      prefs.approvalMode === 'AUTO' && !flagged ? 'APPROVED' : 'AWAITING_APPROVAL';
+    // Fail-closed: AUTO approves ONLY if all 6 deterministic checks pass; else SKIPPED
+    const nextStatus = gate.passed ? 'APPROVED' : 'SKIPPED';
 
     await db
       .update(postJobs)
       .set({
-        topicId: selectedTopicId,
+        topicId: selectedTopic.id,
         status: nextStatus,
         content: formatted.plainText,
         altText: draft.altText,
         cardHeadline: draft.cardHeadline,
         cardSubtext: draft.cardSubtext,
         imagePrompt: draft.imagePrompt,
-        imageUrl,
-        imageStorageKey,
-        imageExpiresAt,
-        publishModeSnapshot: prefs.approvalMode,
-        sourceTitleSnapshot: topicTitle,
-        sourceUrlSnapshot: topicUrl,
+        imageUrl: null,
+        imageStorageKey: null,
+        imageExpiresAt: null,
+        publishModeSnapshot: 'AUTO',
+        sourceTitleSnapshot: selectedTopic.title,
+        sourceUrlSnapshot: selectedTopic.canonicalUrl,
         sourceNamesSnapshot: sourceNames,
-        nicheTagsSnapshot: nicheTags,
-        aiProviderUsed: providerUsed,
-        imageModeUsed: prefs.imageMode,
+        nicheTagsSnapshot: selectedTopic.nicheTags,
+        aiProviderUsed: 'gemini',
+        imageModeUsed: 'CARD',
         brandThemeSnapshot: prefs.brandTheme,
-        qualityIssues,
-        approvedAt: nextStatus === 'APPROVED' ? new Date() : null,
+        qualityIssues: gate.reasons,
+        lastError: gate.passed ? null : gate.reasons.join(' | '),
+        approvedAt: gate.passed ? new Date() : null,
         updatedAt: new Date(),
       })
       .where(eq(postJobs.id, claimed.id));
 
-    if (nextStatus === 'AWAITING_APPROVAL') {
-      await createNotification({
-        userId: claimed.userId,
-        kind: 'APPROVAL_NEEDED',
-        title: `Draft ready: ${draft.cardHeadline}`,
-        message: flagged
-          ? 'Safety/quality review flagged this draft—please inspect before approving.'
-          : 'Review, edit, or approve your scheduled LinkedIn post.',
-        href: `/queue?job=${claimed.id}`,
-      });
-      await sendApprovalEmail({
-        to: user.email,
-        jobId: claimed.id,
-        headline: draft.cardHeadline,
-        previewText: formatted.plainText,
-        scheduledForUtc: claimed.scheduledForUtc,
-      }).catch(() => {});
-    } else {
+    if (gate.passed) {
       await enqueueInternalJob({
         path: '/api/internal/post-publish',
         body: { jobId: claimed.id },
         notBeforeUnix: Math.floor(claimed.scheduledForUtc.getTime() / 1000),
         deduplicationId: `publish-${claimed.id}`,
+      });
+    } else {
+      await createNotification({
+        userId: claimed.userId,
+        kind: 'ERROR',
+        title: `Auto-gate skipped: ${draft.cardHeadline}`,
+        message: gate.reasons.join(' · '),
+        href: '/history',
       });
     }
 
@@ -286,16 +249,17 @@ export async function POST(request: Request) {
       ok: true,
       jobId: claimed.id,
       status: nextStatus,
-      providerUsed,
-      flagged,
+      gatePassed: gate.passed,
+      reasons: gate.reasons,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await db
       .update(postJobs)
       .set({
-        status: 'FAILED_PERMANENT',
+        status: 'SKIPPED',
         attempts: claimed.attempts + 1,
+        qualityIssues: [message],
         lastError: message,
         updatedAt: new Date(),
       })
@@ -303,10 +267,10 @@ export async function POST(request: Request) {
     await createNotification({
       userId: claimed.userId,
       kind: 'ERROR',
-      title: 'Draft generation failed',
+      title: 'Draft generation failed (skipped safely)',
       message,
-      href: `/history`,
+      href: '/history',
     });
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    return NextResponse.json({ ok: false, status: 'SKIPPED', error: message }, { status: 500 });
   }
 }

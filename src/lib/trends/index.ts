@@ -1,11 +1,8 @@
 import { clusterTrendItems } from './cluster';
 import { inferNicheTags, scoreTopic } from './scorer';
 import {
-  fetchDevToTrends,
   fetchGitHubTrendingRepos,
   fetchHackerNewsTrends,
-  fetchLobstersTrends,
-  fetchRssFeedTrends,
   type RawTrendItem,
 } from './sources';
 
@@ -21,13 +18,13 @@ export interface RankedTrendTopic {
   expiresAt: Date;
 }
 
+/**
+ * Lean v1 trend aggregator: fetches globally from Hacker News and GitHub only.
+ */
 export async function aggregateTrendingTopics(): Promise<RankedTrendTopic[]> {
   const settled = await Promise.allSettled([
     fetchHackerNewsTrends(20),
-    fetchDevToTrends(15),
-    fetchLobstersTrends(15),
-    fetchGitHubTrendingRepos(10),
-    fetchRssFeedTrends(),
+    fetchGitHubTrendingRepos(15),
   ]);
 
   const rawItems: RawTrendItem[] = [];

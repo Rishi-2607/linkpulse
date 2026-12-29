@@ -9,19 +9,22 @@ import {
   users,
 } from '@/db';
 import { decryptSecret } from '@/lib/crypto';
+import { isDryRun } from '@/lib/env';
 import { verifyQStashRequest } from '@/lib/qstash';
+import { renderBrandCardPng } from '@/lib/ai/card';
 import { LinkedInApiError, publishLinkedInPost } from '@/lib/linkedin/client';
 import { escapeLinkedInLittleText } from '@/lib/linkedin/commentary';
-import { createSupabaseStorageAdapter } from '@/lib/storage';
-import {
-  isGlobalLinkedInBackedOff,
-  setGlobalLinkedInBackoff,
-} from '@/lib/rate-limit';
 import { sendPublishAlertEmail } from '@/lib/email';
 import { createNotification } from '@/lib/notifications';
 
 const payloadSchema = z.object({ jobId: z.string().uuid() });
 
+/**
+ * Lean v1 publish worker:
+ * - Atomic idempotency claim (APPROVED -> PUBLISHING) prevents double-posting
+ * - Renders Satori 1200x627 PNG bytes IN MEMORY right at publish time (zero stored PNGs)
+ * - Respects LINKEDIN_DRY_RUN=true safely during Gate 0 validation
+ */
 export async function POST(request: Request) {
   const rawBody = await request.text();
   const valid = await verifyQStashRequest(request, rawBody);
@@ -32,13 +35,6 @@ export async function POST(request: Request) {
   const parsed = payloadSchema.safeParse(JSON.parse(rawBody || '{}'));
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid payload.' }, { status: 400 });
-  }
-
-  if (await isGlobalLinkedInBackedOff()) {
-    return NextResponse.json(
-      { ok: false, deferred: true, reason: 'global_linkedin_backoff' },
-      { status: 503 },
-    );
   }
 
   const db = getDb();
@@ -66,12 +62,24 @@ export async function POST(request: Request) {
     .where(eq(userPreferences.userId, claimed.userId))
     .limit(1);
 
-  if (!user || user.status !== 'ACTIVE' || !conn || conn.status === 'EXPIRED' || conn.status === 'REVOKED') {
+  if (!user || user.status !== 'ACTIVE') {
     await db
       .update(postJobs)
       .set({
         status: 'PAUSED_AUTH_EXPIRED',
-        lastError: 'User inactive or LinkedIn connection expired/revoked.',
+        lastError: 'User is inactive.',
+        updatedAt: new Date(),
+      })
+      .where(eq(postJobs.id, claimed.id));
+    return NextResponse.json({ ok: false, status: 'PAUSED_AUTH_EXPIRED' });
+  }
+
+  if (!isDryRun() && (!conn || conn.status === 'EXPIRED' || conn.status === 'REVOKED')) {
+    await db
+      .update(postJobs)
+      .set({
+        status: 'PAUSED_AUTH_EXPIRED',
+        lastError: 'LinkedIn connection expired or revoked.',
         updatedAt: new Date(),
       })
       .where(eq(postJobs.id, claimed.id));
@@ -86,34 +94,48 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, status: 'FAILED_PERMANENT' });
   }
 
-  const accessToken = decryptSecret(conn.encryptedAccessToken, conn.encryptionKeyVersion);
-
+  // Render Satori PNG bytes strictly in memory (zero Supabase Storage!)
   let imageBytes: Uint8Array | undefined;
-  let imageContentType: 'image/png' | 'image/jpeg' | undefined;
-  if (claimed.imageStorageKey) {
+  let imageContentType: 'image/png' | undefined;
+  if (claimed.cardHeadline) {
     try {
-      const storage = createSupabaseStorageAdapter();
-      imageBytes = await storage.downloadImage(claimed.imageStorageKey);
+      const theme = claimed.brandThemeSnapshot ?? prefs?.brandTheme ?? {
+        background: '#0F172A',
+        surface: '#1E293B',
+        accent: '#38BDF8',
+        textPrimary: '#FFFFFF',
+        textMuted: '#CBD5E1',
+        handle: '@linkpulse',
+      };
+      imageBytes = await renderBrandCardPng({
+        category: claimed.nicheTagsSnapshot[0] ?? 'Tech',
+        headline: claimed.cardHeadline,
+        subtext: claimed.cardSubtext ?? 'Generated with LinkPulse',
+        sourceLabel: claimed.sourceNamesSnapshot[0] ?? 'LinkPulse',
+        theme,
+      });
       imageContentType = 'image/png';
     } catch (err) {
-      if (!prefs?.textOnlyFallback) {
+      if (!isDryRun()) {
+        const message = `In-memory Satori render failed: ${err instanceof Error ? err.message : String(err)}`;
         await db
           .update(postJobs)
-          .set({
-            status: 'FAILED_PERMANENT',
-            lastError: `Image fetch failed: ${err instanceof Error ? err.message : String(err)}`,
-            updatedAt: new Date(),
-          })
+          .set({ status: 'FAILED_PERMANENT', lastError: message, updatedAt: new Date() })
           .where(eq(postJobs.id, claimed.id));
-        return NextResponse.json({ ok: false, status: 'FAILED_PERMANENT' });
+        return NextResponse.json({ ok: false, status: 'FAILED_PERMANENT', error: message });
       }
     }
   }
 
   try {
+    const accessToken = conn
+      ? decryptSecret(conn.encryptedAccessToken, conn.encryptionKeyVersion)
+      : 'dry-run-token';
+    const authorUrn = conn?.memberUrn ?? 'urn:li:person:dry-run';
+
     const result = await publishLinkedInPost({
       accessToken,
-      authorUrn: conn.memberUrn,
+      authorUrn,
       commentary: escapeLinkedInLittleText(claimed.content),
       visibility: prefs?.visibility === 'PUBLIC' ? 'PUBLIC' : 'CONNECTIONS',
       imageBytes,
@@ -137,14 +159,19 @@ export async function POST(request: Request) {
       userId: claimed.userId,
       kind: 'PUBLISHED',
       title: result.dryRun ? 'Dry-run post recorded' : 'Post published to LinkedIn',
-      message: claimed.cardHeadline ?? 'Your scheduled tech post has completed.',
+      message: claimed.cardHeadline ?? 'Your scheduled tech post completed.',
       href: '/history',
     });
 
-    return NextResponse.json({ ok: true, postUrn: result.postUrn, dryRun: result.dryRun });
+    return NextResponse.json({
+      ok: true,
+      postUrn: result.postUrn,
+      dryRun: result.dryRun,
+      renderedCardBytes: imageBytes?.byteLength ?? 0,
+    });
   } catch (err) {
     if (err instanceof LinkedInApiError) {
-      if (err.kind === 'AUTH_EXPIRED') {
+      if (err.kind === 'AUTH_EXPIRED' && conn) {
         await db
           .update(linkedinConnections)
           .set({ status: 'REVOKED', lastError: err.message, updatedAt: new Date() })
@@ -158,7 +185,6 @@ export async function POST(request: Request) {
       }
 
       if (err.kind === 'RATE_LIMITED') {
-        await setGlobalLinkedInBackoff(err.retryAfterSeconds ?? 900);
         await db
           .update(postJobs)
           .set({
@@ -181,7 +207,7 @@ export async function POST(request: Request) {
           to: user.email,
           jobId: claimed.id,
           reason:
-            'LinkedIn request timed out after dispatch. Please verify on LinkedIn before retrying to avoid duplicate posts.',
+            'LinkedIn request timed out after dispatch. Verify on LinkedIn before retrying to avoid duplicate posts.',
         });
         return NextResponse.json({ ok: false, status: 'AMBIGUOUS_TIMEOUT' });
       }

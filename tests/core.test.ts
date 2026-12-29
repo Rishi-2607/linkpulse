@@ -21,6 +21,7 @@ import {
   computeNextRunAtUtc,
   shouldSendTokenWarning,
 } from '@/lib/scheduler';
+import { buildLinkedInPermalink } from '@/lib/linkedin/permalink';
 
 beforeAll(() => {
   process.env.ENCRYPTION_KEY_V1 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -148,5 +149,14 @@ describe('scheduler & token watchdog', () => {
 
     const expired = new Date(Date.now() - 1000);
     expect(shouldSendTokenWarning(expired, 1)).toBe(0);
+  });
+
+  it('builds LinkedIn permalinks only for real published URNs', () => {
+    expect(buildLinkedInPermalink('urn:li:share:123456789', false)).toBe(
+      'https://www.linkedin.com/feed/update/urn%3Ali%3Ashare%3A123456789/',
+    );
+    expect(buildLinkedInPermalink('urn:li:share:dryrun-123', false)).toBeNull();
+    expect(buildLinkedInPermalink('urn:li:share:123456789', true)).toBeNull();
+    expect(buildLinkedInPermalink(null, false)).toBeNull();
   });
 });

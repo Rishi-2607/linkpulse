@@ -141,11 +141,11 @@ export const userPreferences = pgTable(
     brandTheme: jsonb('brand_theme')
       .$type<BrandTheme>()
       .default({
-        background: '#090e11',
-        surface: '#111a1e',
-        accent: '#C1FF72',
-        textPrimary: '#ffffff',
-        textMuted: '#94a3b8',
+        background: '#0F172A',
+        surface: '#1E293B',
+        accent: '#38BDF8',
+        textPrimary: '#FFFFFF',
+        textMuted: '#CBD5E1',
         handle: '@linkpulse',
       })
       .notNull(),
@@ -226,6 +226,17 @@ export const postJobs = pgTable(
     imageStorageKey: text('image_storage_key'),
     imageExpiresAt: timestamp('image_expires_at', { withTimezone: true }),
     linkedinPostUrn: text('linkedin_post_urn'),
+    // Immutable Posted History snapshots (keep history complete even after 48h trend TTL & 7d PNG cleanup)
+    publishModeSnapshot: approvalModeEnum('publish_mode_snapshot').default('MANUAL').notNull(),
+    sourceTitleSnapshot: text('source_title_snapshot'),
+    sourceUrlSnapshot: text('source_url_snapshot'),
+    sourceNamesSnapshot: text('source_names_snapshot').array().default([]).notNull(),
+    nicheTagsSnapshot: text('niche_tags_snapshot').array().default([]).notNull(),
+    aiProviderUsed: text('ai_provider_used'),
+    imageModeUsed: imageModeEnum('image_mode_used'),
+    brandThemeSnapshot: jsonb('brand_theme_snapshot').$type<BrandTheme>(),
+    isDryRun: boolean('is_dry_run').default(false).notNull(),
+    qualityIssues: text('quality_issues').array().default([]).notNull(),
     attempts: integer('attempts').default(0).notNull(),
     nextRetryAt: timestamp('next_retry_at', { withTimezone: true }),
     lastError: text('last_error'),
@@ -255,6 +266,23 @@ export const oauthStates = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [uniqueIndex('oauth_states_hash_idx').on(table.stateHash)],
+);
+
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(), // APPROVAL_NEEDED | PUBLISHED | TOKEN_EXPIRING | ERROR
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    href: text('href'),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('notifications_user_created_idx').on(table.userId, table.createdAt)],
 );
 
 export const auditLogs = pgTable(

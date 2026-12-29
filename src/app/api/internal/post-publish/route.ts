@@ -18,6 +18,7 @@ import {
   setGlobalLinkedInBackoff,
 } from '@/lib/rate-limit';
 import { sendPublishAlertEmail } from '@/lib/email';
+import { createNotification } from '@/lib/notifications';
 
 const payloadSchema = z.object({ jobId: z.string().uuid() });
 
@@ -125,11 +126,20 @@ export async function POST(request: Request) {
       .set({
         status: 'PUBLISHED',
         linkedinPostUrn: result.postUrn,
+        isDryRun: result.dryRun,
         publishedAt: new Date(),
         lastError: null,
         updatedAt: new Date(),
       })
       .where(eq(postJobs.id, claimed.id));
+
+    await createNotification({
+      userId: claimed.userId,
+      kind: 'PUBLISHED',
+      title: result.dryRun ? 'Dry-run post recorded' : 'Post published to LinkedIn',
+      message: claimed.cardHeadline ?? 'Your scheduled tech post has completed.',
+      href: '/history',
+    });
 
     return NextResponse.json({ ok: true, postUrn: result.postUrn, dryRun: result.dryRun });
   } catch (err) {

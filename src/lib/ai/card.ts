@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import satori from 'satori';
 import { Resvg } from '@resvg/resvg-js';
 import type { BrandTheme } from '@/db/schema';
@@ -15,7 +17,17 @@ let cachedFontBuffer: ArrayBuffer | null = null;
 
 async function loadInterFont(): Promise<ArrayBuffer> {
   if (cachedFontBuffer) return cachedFontBuffer;
-  // Fetch clean open-source font once per warm runtime
+
+  // Prefer bundled local font file so Satori never fails on external CDN outages
+  try {
+    const localPath = path.join(process.cwd(), 'src', 'assets', 'inter-latin-700-normal.woff');
+    const file = await readFile(localPath);
+    cachedFontBuffer = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength);
+    return cachedFontBuffer;
+  } catch {
+    // Fallback to jsDelivr CDN when local font file is not yet downloaded
+  }
+
   const res = await fetch(
     'https://cdn.jsdelivr.net/npm/@fontsource/inter@5.0.16/files/inter-latin-700-normal.woff',
     { signal: AbortSignal.timeout(10_000) },

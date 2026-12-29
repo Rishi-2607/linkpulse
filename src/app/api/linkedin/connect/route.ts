@@ -1,19 +1,16 @@
 import { NextResponse } from 'next/server';
 import { getDb, oauthStates } from '@/db';
+import { getAuthenticatedUserId } from '@/lib/auth-session';
 import { generateOAuthState } from '@/lib/crypto';
 import { buildLinkedInAuthUrl } from '@/lib/linkedin/client';
 
 /**
- * Initiates LinkedIn OAuth 2.0 + OIDC connection.
- * Replace the x-user-id header lookup with your Auth.js session check in production.
+ * Initiates LinkedIn OAuth 2.0 + OIDC connection for the signed-in LinkPulse user.
  */
-export async function GET(request: Request) {
-  const userId = request.headers.get('x-user-id');
+export async function GET() {
+  const userId = await getAuthenticatedUserId();
   if (!userId) {
-    return NextResponse.json(
-      { error: 'Authentication required. Connect Auth.js session before initiating OAuth.' },
-      { status: 401 },
-    );
+    return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
   }
 
   const { rawState, stateHash } = generateOAuthState();

@@ -1,0 +1,201 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import AppShell from '@/components/AppShell';
+import { CalendarClock, Plus, Trash2 } from 'lucide-react';
+
+interface ScheduleRow {
+  id: string;
+  label: string;
+  daysOfWeek: number[];
+  localTime: string;
+  timezone: string;
+  leadTimeMinutes: number;
+  enabled: boolean;
+  nextRunAtUtc: string;
+}
+
+const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+export default function SchedulePage() {
+  const [rows, setRows] = useState<ScheduleRow[]>([]);
+  const [label, setLabel] = useState('Morning Tech Insight');
+  const [daysOfWeek, setDaysOfWeek] = useState<number[]>([1, 3, 5]);
+  const [localTime, setLocalTime] = useState('09:30');
+  const [timezone, setTimezone] = useState('Asia/Kolkata');
+  const [leadTimeMinutes, setLeadTimeMinutes] = useState(60);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  async function loadSchedules() {
+    const res = await fetch('/api/schedules');
+    if (res.status === 401) {
+      setMsg('Sign in via /login to manage schedules.');
+      return;
+    }
+    const data = (await res.json()) as { schedules?: ScheduleRow[] };
+    setRows(data.schedules ?? []);
+  }
+
+  useEffect(() => {
+    void loadSchedules();
+    const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (detected) setTimezone(detected);
+  }, []);
+
+  async function addSchedule() {
+    setMsg(null);
+    const res = await fetch('/api/schedules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label, daysOfWeek, localTime, timezone, leadTimeMinutes }),
+    });
+    if (!res.ok) {
+      setMsg('Could not create schedule. Check fields and auth status.');
+      return;
+    }
+    setMsg('Schedule created! Next UTC slot computed automatically.');
+    await loadSchedules();
+  }
+
+  async function toggleEnabled(row: ScheduleRow) {
+    await fetch('/api/schedules', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: row.id, enabled: !row.enabled }),
+    });
+    await loadSchedules();
+  }
+
+  async function removeSchedule(id: string) {
+    await fetch(`/api/schedules?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await loadSchedules();
+  }
+
+  return (
+    <AppShell
+      title="Schedule Builder"
+      subtitle="IANA timezone and DST-aware recurring slots with deterministic jitter and early draft lead time."
+    >
+      {msg && (
+        <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-slate-800">
+          {msg}
+        </div>
+      )}
+
+      <div className="card-elevated mb-8 rounded-2xl p-6">
+        <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+          <Plus className="h-4 w-4 text-[#2563eb]" /> New Recurring Slot
+        </h2>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <input
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Schedule name"
+            className="rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
+          />
+          <input
+            type="time"
+            value={localTime}
+            onChange={(e) => setLocalTime(e.target.value)}
+            className="rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
+          />
+          <input
+            value={timezone}
+            onChange={(e) => setTimezone(e.target.value)}
+            placeholder="Asia/Kolkata"
+            className="rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
+          />
+          <select
+            value={leadTimeMinutes}
+            onChange={(e) => setLeadTimeMinutes(Number(e.target.value))}
+            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm"
+          >
+            <option value={30}>Generate 30m early</option>
+            <option value={60}>Generate 60m early</option>
+            <option value={120}>Generate 120m early</option>
+          </select>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap gap-2">
+            {DAY_LABELS.map((d, idx) => {
+              const id = idx + 1;
+              const active = daysOfWeek.includes(id);
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() =>
+                    setDaysOfWeek((prev) =>
+                      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+                    )
+                  }
+                  className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold ${
+                    active
+                      ? 'border-[#2563eb] bg-[#eff6ff] text-[#2563eb]'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  {d}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            disabled={daysOfWeek.length === 0}
+            onClick={addSchedule}
+            className="rounded-full bg-[#2563eb] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-40"
+          >
+            Save Schedule
+          </button>
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        {rows.length === 0 ? (
+          <div className="card-elevated rounded-2xl p-8 text-center text-sm text-slate-500">
+            No schedules configured yet. Add your first recurring slot above.
+          </div>
+        ) : (
+          rows.map((row) => (
+            <div key={row.id} className="card-elevated flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5">
+              <div>
+                <p className="flex items-center gap-2 font-bold text-slate-900">
+                  <CalendarClock className="h-4 w-4 text-[#2563eb]" />
+                  {row.label}
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  {row.daysOfWeek.map((d) => DAY_LABELS[d - 1]).join(', ')} at{' '}
+                  <span className="font-mono font-semibold">{row.localTime}</span> ({row.timezone}) · Lead: {row.leadTimeMinutes}m
+                </p>
+                <p className="mt-1 font-mono text-xs text-slate-400">
+                  Next run (UTC): {new Date(row.nextRunAtUtc).toUTCString()}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => toggleEnabled(row)}
+                  className={`rounded-full px-4 py-1.5 text-xs font-semibold ${
+                    row.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {row.enabled ? 'Enabled' : 'Paused'}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Delete schedule"
+                  onClick={() => removeSchedule(row.id)}
+                  className="rounded-full border border-slate-200 p-2 text-slate-500 hover:text-rose-600"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </AppShell>
+  );
+}

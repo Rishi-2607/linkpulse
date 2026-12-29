@@ -46,10 +46,18 @@ npm test
 3. Add your redirect URI (`https://your-domain/api/linkedin/callback`).
 4. Keep `LINKEDIN_DRY_RUN=true` until you verify your first draft and test post.
 5. Configure QStash schedules pointing to:
-   - `POST /api/internal/trends-ingest` (every 3 hours)
-   - `POST /api/internal/scheduler-tick` (every 5 minutes)
-   - `POST /api/internal/token-watchdog` (daily)
-   - `POST /api/internal/storage-cleanup` (daily)
+   - `POST /api/internal/trends-ingest` (`0 */3 * * *` — 8 msgs/day)
+   - `POST /api/internal/scheduler-tick` (`*/15 * * * *` — 96 msgs/day)
+   - `POST /api/internal/token-watchdog` (`0 4 * * *` — 1 msg/day)
+   - `POST /api/internal/storage-cleanup` (`0 5 * * *` — 1 msg/day)
+
+## Pages Included
+- `/` — Blue-sky marketing landing page with 3D fanned dashboard cards, source marquee, count-up stats, and capabilities carousel
+- `/login` & `/onboarding` — Auth.js v5 login (GitHub/Google) & 4-step setup wizard with live brand card preview
+- `/dashboard` — Token watchdog status, KPIs, Recent Posted History mini-feed, and live trend pool
+- `/queue` — Approval queue editor, plain-text character counter, and Publish Now / Approve / Skip controls
+- `/history` — Complete searchable Posted History with CSV export, LinkedIn permalinks, re-draft, timeout resolve, and on-demand Satori card re-rendering past the 7-day storage TTL
+- `/trends`, `/schedule`, `/settings`, `/privacy`, `/terms`
 
 ## License
 MIT

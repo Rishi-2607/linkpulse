@@ -39,6 +39,8 @@ export interface PostComposerModalProps {
   onSuccess: (result: { jobId: string; reviewMode: 'MANUAL' | 'AUTO' }) => void;
 }
 
+const EMPTY_CATEGORIES: string[] = [];
+
 export default function PostComposerModal({
   open,
   initialTab,
@@ -46,7 +48,7 @@ export default function PostComposerModal({
   defaultPostFormat = 'RANDOM',
   defaultImageMode = 'AI_IMAGE',
   defaultReviewMode = 'MANUAL',
-  defaultCategories = [],
+  defaultCategories = EMPTY_CATEGORIES,
   onClose,
   onSuccess,
 }: PostComposerModalProps) {
@@ -66,9 +68,13 @@ export default function PostComposerModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+
     setError(null);
     setTab(initialTrend ? 'TRENDING' : initialTab);
     setPostFormat(defaultPostFormat);

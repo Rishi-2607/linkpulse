@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { CalendarClock, Plus, Trash2 } from 'lucide-react';
@@ -24,6 +25,7 @@ export default function SchedulePage() {
   const [localTime, setLocalTime] = useState('09:30');
   const [timezone, setTimezone] = useState('Asia/Kolkata');
   const [leadTimeMinutes, setLeadTimeMinutes] = useState(60);
+  const [approvalMode, setApprovalMode] = useState<'MANUAL' | 'AUTO' | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   async function loadSchedules() {
@@ -38,6 +40,12 @@ export default function SchedulePage() {
 
   useEffect(() => {
     void loadSchedules();
+    fetch('/api/preferences')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { preferences?: { approvalMode?: 'MANUAL' | 'AUTO' } } | null) => {
+        if (d?.preferences?.approvalMode) setApprovalMode(d.preferences.approvalMode);
+      })
+      .catch(() => {});
     const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (detected) setTimezone(detected);
   }, []);
@@ -58,16 +66,26 @@ export default function SchedulePage() {
   }
 
   async function toggleEnabled(row: ScheduleRow) {
-    await fetch('/api/schedules', {
+    setMsg(null);
+    const res = await fetch('/api/schedules', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: row.id, enabled: !row.enabled }),
     });
+    if (!res.ok) {
+      setMsg('Failed to update schedule.');
+      return;
+    }
     await loadSchedules();
   }
 
   async function removeSchedule(id: string) {
-    await fetch(`/api/schedules?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    setMsg(null);
+    const res = await fetch(`/api/schedules?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) {
+      setMsg('Failed to delete schedule.');
+      return;
+    }
     await loadSchedules();
   }
 
@@ -76,6 +94,21 @@ export default function SchedulePage() {
       title="Schedule Builder"
       subtitle="IANA timezone and DST-aware recurring slots with deterministic jitter and early draft lead time."
     >
+      {approvalMode && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-700">
+          <span>
+            Current mode:{' '}
+            <strong className={approvalMode === 'AUTO' ? 'text-emerald-700' : 'text-[#2563eb]'}>
+              {approvalMode === 'AUTO' ? 'Auto-Publish' : 'Manual Approval'}
+            </strong>
+            {' '}· LinkedIn login handles publishing automatically.
+          </span>
+          <Link href="/settings" className="font-semibold text-[#2563eb] hover:underline">
+            Change in Settings →
+          </Link>
+        </div>
+      )}
+
       {msg && (
         <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-slate-800">
           {msg}

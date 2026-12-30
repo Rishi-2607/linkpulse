@@ -7,13 +7,22 @@ import {
   History,
   LayoutDashboard,
   ListChecks,
+  LogOut,
   Menu,
   Settings,
   Sparkles,
   TrendingUp,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { signOut } from 'next-auth/react';
+
+interface LinkedInStatus {
+  connected: boolean;
+  displayName: string | null;
+  status: string | null;
+  daysLeft: number | null;
+}
 
 const NAV_ITEMS = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -35,6 +44,22 @@ export default function AppShell({
 }) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [liStatus, setLiStatus] = useState<LinkedInStatus | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/linkedin/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: LinkedInStatus | null) => {
+        if (active && d) setLiStatus(d);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const isHealthy = liStatus?.connected && (liStatus.daysLeft ?? 0) > 7;
 
   return (
     <div className="min-h-screen bg-[#f8fafc] text-[#0f172a]">
@@ -69,17 +94,64 @@ export default function AppShell({
           })}
         </nav>
 
-        <div className="m-3 rounded-xl border border-sky-100 bg-gradient-to-br from-[#eff6ff] to-[#f0f9ff] p-3.5 text-xs">
-          <p className="font-semibold text-slate-900">Zero-Card Open Source</p>
-          <p className="mt-1 text-slate-600">
-            MIT licensed · Neon Postgres · Upstash QStash · Satori Cards
-          </p>
-          <Link
-            href="/onboarding"
-            className="mt-2.5 inline-block font-semibold text-[#2563eb] hover:underline"
-          >
-            Run Setup Wizard →
-          </Link>
+        <div className="m-3 space-y-2">
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-xs">
+            {liStatus === null ? (
+              <p className="text-slate-500">Checking LinkedIn...</p>
+            ) : liStatus.connected ? (
+              <>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`h-2 w-2 rounded-full ${isHealthy ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                  />
+                  <span className="truncate font-semibold text-slate-900">
+                    {liStatus.displayName ?? 'LinkedIn'}
+                  </span>
+                </div>
+                <p className="mt-1 font-mono text-[11px] text-slate-600">
+                  {liStatus.daysLeft ?? 0}d left · {isHealthy ? 'Login & Publish' : 'Refresh soon'}
+                </p>
+                {!isHealthy && (
+                  <Link
+                    href="/login"
+                    className="mt-1.5 inline-block font-semibold text-amber-700 hover:underline"
+                  >
+                    Refresh LinkedIn Login →
+                  </Link>
+                )}
+              </>
+            ) : (
+              <>
+                <p className="font-semibold text-slate-800">Not signed in</p>
+                <Link
+                  href="/login"
+                  className="mt-1 inline-block font-semibold text-[#2563eb] hover:underline"
+                >
+                  Sign in with LinkedIn →
+                </Link>
+              </>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-sky-100 bg-gradient-to-br from-[#eff6ff] to-[#f0f9ff] p-3 text-xs">
+            <div className="flex items-center justify-between">
+              <Link
+                href="/onboarding"
+                className="font-semibold text-[#2563eb] hover:underline"
+              >
+                Setup Wizard →
+              </Link>
+              {liStatus?.connected && (
+                <button
+                  type="button"
+                  onClick={() => void signOut({ callbackUrl: '/login' })}
+                  className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-rose-600"
+                >
+                  <LogOut className="h-3 w-3" /> Sign out
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </aside>
 

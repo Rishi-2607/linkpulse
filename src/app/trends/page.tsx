@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { ExternalLink, Link2, Sparkles } from 'lucide-react';
@@ -19,6 +20,7 @@ export default function TrendsPage() {
   const [customUrl, setCustomUrl] = useState('');
   const [customTitle, setCustomTitle] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
+  const [queuedOk, setQueuedOk] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -34,6 +36,7 @@ export default function TrendsPage() {
 
   async function draftFromCustom(title: string, url: string, summary = '') {
     setMsg(null);
+    setQueuedOk(false);
     const res = await fetch('/api/jobs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -41,10 +44,11 @@ export default function TrendsPage() {
     });
     const data = (await res.json().catch(() => ({}))) as { error?: string };
     if (res.status === 401) {
-      setMsg('Sign in via /login to draft posts from trending topics.');
+      setMsg('Sign in with LinkedIn via /login to draft posts from trending topics.');
     } else if (!res.ok) {
       setMsg(data.error ?? 'Failed to enqueue draft.');
     } else {
+      setQueuedOk(true);
       setMsg('Draft queued! Open Approval Queue to review it shortly.');
       setCustomTitle('');
       setCustomUrl('');
@@ -88,8 +92,13 @@ export default function TrendsPage() {
       </div>
 
       {msg && (
-        <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-slate-800">
-          {msg}
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-slate-800">
+          <span>{msg}</span>
+          {queuedOk && (
+            <Link href="/queue" className="font-semibold text-[#2563eb] hover:underline">
+              Open Approval Queue →
+            </Link>
+          )}
         </div>
       )}
 

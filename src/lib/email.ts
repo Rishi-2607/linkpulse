@@ -45,7 +45,7 @@ export async function sendTokenExpiryEmail(params: {
   const resend = getResendClient();
   if (!resend) return;
 
-  const reconnectUrl = `${getAppUrl()}/api/linkedin/connect`;
+  const reconnectUrl = `${getAppUrl()}/login`;
   const subject =
     params.daysLeft <= 0
       ? 'Action required: Your LinkedIn connection expired'

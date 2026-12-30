@@ -71,8 +71,12 @@ export default function HistoryPage() {
       if (search.trim()) qs.set('q', search.trim());
       const res = await fetch(`/api/history?${qs.toString()}`);
       if (res.status === 401) {
-        setMsg('Sign in via /login to view your full posted history.');
+        setMsg('Sign in with LinkedIn via /login to view your full posted history.');
         setItems([]);
+        return;
+      }
+      if (!res.ok) {
+        setMsg('Failed to load posted history.');
         return;
       }
       const data = (await res.json()) as { items?: HistoryItem[] };
@@ -101,6 +105,8 @@ export default function HistoryPage() {
           : 'Marked post as published.',
       );
       await loadHistory();
+    } else {
+      setMsg('Action failed—please try again.');
     }
   }
 
@@ -109,6 +115,8 @@ export default function HistoryPage() {
     if (res.ok) {
       setMsg('Removed entry from history.');
       await loadHistory();
+    } else {
+      setMsg('Could not delete entry.');
     }
   }
 

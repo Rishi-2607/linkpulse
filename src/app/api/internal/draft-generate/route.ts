@@ -14,16 +14,28 @@ import { generatePostDraft } from '@/lib/ai/text';
 import { formatLinkedInPost } from '@/lib/linkedin/commentary';
 import { evaluatePublishGate } from '@/lib/gate';
 import { createNotification } from '@/lib/notifications';
+import { aggregateTrendingTopics } from '@/lib/trends';
+import { canonicalizeUrl, isSafePublicUrl } from '@/lib/trends/sources';
+import { inferNicheTags } from '@/lib/trends/scorer';
 
 const bodySchema = z.object({
   jobId: z.string().uuid(),
+  customTopic: z
+    .object({
+      title: z.string().min(4).max(200),
+      summary: z.string().max(600).default(''),
+      url: z.string().url().refine(isSafePublicUrl, 'URL must be a safe public HTTP(S) address.'),
+    })
+    .optional(),
 });
 
 /**
- * Lean v1 draft worker:
- * - Single AI provider: Gemini Flash (gemini-2.0-flash)
- * - Zero stored PNGs (Satori renders in memory inside post-publish & card-preview)
- * - Fail-closed deterministic gate: pass ALL checks -> APPROVED, any fail -> SKIPPED + reason
+ * Draft worker:
+ * - Supports explicit customTopic (from /trends), explicit topicId, or top non-repeat trend
+ * - Falls back to live aggregateTrendingTopics() if trend_topics DB table is empty
+ * - Respects prefs.approvalMode:
+ *   - MANUAL -> saves AWAITING_APPROVAL for review in /queue
+ *   - AUTO   -> fail-closed deterministic gate (all pass -> APPROVED + enqueue publish, else SKIPPED)
  */
 export async function POST(request: Request) {
   const rawBody = await request.text();
@@ -76,7 +88,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, status: 'PAUSED_AUTH_EXPIRED' });
   }
 
-  // Enforce daily rate cap early before burning Gemini quota
+  const isManualMode = prefs.approvalMode === 'MANUAL';
+
+  // Enforce daily rate cap early for AUTO jobs before burning Gemini quota
   const dayStartUtc = new Date();
   dayStartUtc.setUTCHours(0, 0, 0, 0);
   const todaysJobs = await db
@@ -90,9 +104,9 @@ export async function POST(request: Request) {
       ),
     );
   const postsTodayCount = todaysJobs.length;
-  const dailyCap = 1;
+  const dailyCap = prefs.dailyPostCap ?? 1;
 
-  if (postsTodayCount >= dailyCap) {
+  if (!isManualMode && postsTodayCount >= dailyCap) {
     const reason = `Daily post cap reached (${postsTodayCount}/${dailyCap}).`;
     await db
       .update(postJobs)
@@ -122,7 +136,46 @@ export async function POST(request: Request) {
   const userNicheSet = new Set(userNiches);
 
   let selectedTopic: typeof trendTopics.$inferSelect | undefined;
-  if (claimed.topicId) {
+  let isCustomTopic = false;
+
+  // Priority 1: explicit customTopic passed from /trends
+  if (parsed.data.customTopic) {
+    isCustomTopic = true;
+    const canonicalUrl = canonicalizeUrl(parsed.data.customTopic.url);
+    const inferredTags = inferNicheTags(
+      parsed.data.customTopic.title,
+      parsed.data.customTopic.summary,
+    );
+    const tags = inferredTags.length > 0 ? inferredTags : userNiches.slice(0, 1);
+
+    const [upserted] = await db
+      .insert(trendTopics)
+      .values({
+        canonicalUrl,
+        title: parsed.data.customTopic.title,
+        summary: parsed.data.customTopic.summary,
+        sources: [{ name: 'Selected Topic', url: canonicalUrl, rawScore: 100 }],
+        nicheTags: tags,
+        score: 100,
+        sourceCount: 1,
+        publishedAt: new Date(),
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      })
+      .onConflictDoUpdate({
+        target: trendTopics.canonicalUrl,
+        set: {
+          title: parsed.data.customTopic.title,
+          summary: parsed.data.customTopic.summary,
+          fetchedAt: new Date(),
+        },
+      })
+      .returning();
+
+    selectedTopic = upserted;
+  }
+
+  // Priority 2: explicit topicId saved on job
+  if (!selectedTopic && claimed.topicId) {
     const [explicit] = await db
       .select()
       .from(trendTopics)
@@ -131,17 +184,49 @@ export async function POST(request: Request) {
     selectedTopic = explicit;
   }
 
+  // Priority 3: top fresh non-repeat trend matching user niches
   if (!selectedTopic) {
-    const candidates = await db
+    let candidates = await db
       .select()
       .from(trendTopics)
       .where(gt(trendTopics.expiresAt, new Date()))
       .orderBy(desc(trendTopics.score))
       .limit(40);
 
+    // Fallback: populate live trends on first run before cron has fired
+    if (candidates.length === 0) {
+      const liveTopics = await aggregateTrendingTopics().catch(() => []);
+      for (const topic of liveTopics.slice(0, 25)) {
+        await db
+          .insert(trendTopics)
+          .values({
+            canonicalUrl: topic.canonicalUrl,
+            title: topic.title,
+            summary: topic.summary,
+            sources: topic.sources,
+            nicheTags: topic.nicheTags,
+            score: topic.score,
+            sourceCount: topic.sourceCount,
+            publishedAt: topic.publishedAt,
+            expiresAt: topic.expiresAt,
+          })
+          .onConflictDoNothing();
+      }
+      candidates = await db
+        .select()
+        .from(trendTopics)
+        .where(gt(trendTopics.expiresAt, new Date()))
+        .orderBy(desc(trendTopics.score))
+        .limit(40);
+    }
+
     selectedTopic = candidates.find(
       (c) => !excludedIds.has(c.id) && c.nicheTags.some((t) => userNicheSet.has(t.toLowerCase())),
     );
+    // If no exact niche match in manual mode, pick top non-repeat trend
+    if (!selectedTopic && isManualMode) {
+      selectedTopic = candidates.find((c) => !excludedIds.has(c.id)) ?? candidates[0];
+    }
   }
 
   if (!selectedTopic) {
@@ -154,15 +239,14 @@ export async function POST(request: Request) {
   }
 
   const sourceNames = selectedTopic.sources.map((s) => s.name);
-  const isRepeatTopic = Boolean(claimed.topicId && excludedIds.has(selectedTopic.id));
+  const isRepeatTopic = Boolean(!isCustomTopic && claimed.topicId && excludedIds.has(selectedTopic.id));
 
   try {
-    // Lean v1: strictly Gemini Flash (single provider)
     if (!process.env.GEMINI_API_KEY) {
       throw new Error('GEMINI_API_KEY is not configured.');
     }
 
-    const { draft } = await generatePostDraft({
+    const { draft, qualityIssues } = await generatePostDraft({
       topicTitle: selectedTopic.title,
       topicSummary: selectedTopic.summary,
       topicUrl: selectedTopic.canonicalUrl,
@@ -174,14 +258,13 @@ export async function POST(request: Request) {
       credentials: { geminiApiKey: process.env.GEMINI_API_KEY },
     });
 
-    // Always include canonical source URL for deterministic grounding
     const formatted = formatLinkedInPost({
       hook: draft.hook,
       body: draft.body,
       cta: draft.cta,
       hashtags: draft.hashtags,
       sourceUrl: selectedTopic.canonicalUrl,
-      includeSourceLink: true,
+      includeSourceLink: prefs.includeSourceLink ?? true,
     });
 
     const gate = evaluatePublishGate({
@@ -189,7 +272,7 @@ export async function POST(request: Request) {
       schemaValid: true,
       containsUnverifiedClaim: draft.safetyCheck.containsUnverifiedClaim,
       sourceUrl: selectedTopic.canonicalUrl,
-      topicNiches: selectedTopic.nicheTags,
+      topicNiches: isCustomTopic ? userNiches : selectedTopic.nicheTags,
       userNiches,
       isRepeatTopic,
       postsTodayCount,
@@ -197,8 +280,13 @@ export async function POST(request: Request) {
       bannedPhrases: prefs.bannedPhrases,
     });
 
-    // Fail-closed: AUTO approves ONLY if all 6 deterministic checks pass; else SKIPPED
-    const nextStatus = gate.passed ? 'APPROVED' : 'SKIPPED';
+    const nextStatus = isManualMode
+      ? 'AWAITING_APPROVAL'
+      : gate.passed
+        ? 'APPROVED'
+        : 'SKIPPED';
+
+    const recordedIssues = isManualMode ? qualityIssues : gate.reasons;
 
     await db
       .update(postJobs)
@@ -213,27 +301,35 @@ export async function POST(request: Request) {
         imageUrl: null,
         imageStorageKey: null,
         imageExpiresAt: null,
-        publishModeSnapshot: 'AUTO',
+        publishModeSnapshot: isManualMode ? 'MANUAL' : 'AUTO',
         sourceTitleSnapshot: selectedTopic.title,
         sourceUrlSnapshot: selectedTopic.canonicalUrl,
         sourceNamesSnapshot: sourceNames,
         nicheTagsSnapshot: selectedTopic.nicheTags,
         aiProviderUsed: 'gemini',
-        imageModeUsed: 'CARD',
+        imageModeUsed: prefs.imageMode ?? 'CARD',
         brandThemeSnapshot: prefs.brandTheme,
-        qualityIssues: gate.reasons,
-        lastError: gate.passed ? null : gate.reasons.join(' | '),
-        approvedAt: gate.passed ? new Date() : null,
+        qualityIssues: recordedIssues,
+        lastError: nextStatus === 'SKIPPED' ? gate.reasons.join(' | ') : null,
+        approvedAt: nextStatus === 'APPROVED' ? new Date() : null,
         updatedAt: new Date(),
       })
       .where(eq(postJobs.id, claimed.id));
 
-    if (gate.passed) {
+    if (nextStatus === 'APPROVED') {
       await enqueueInternalJob({
         path: '/api/internal/post-publish',
         body: { jobId: claimed.id },
         notBeforeUnix: Math.floor(claimed.scheduledForUtc.getTime() / 1000),
         deduplicationId: `publish-${claimed.id}`,
+      });
+    } else if (nextStatus === 'AWAITING_APPROVAL') {
+      await createNotification({
+        userId: claimed.userId,
+        kind: 'APPROVAL_NEEDED',
+        title: `Draft ready: ${draft.cardHeadline}`,
+        message: 'Review, edit, approve, or publish from Approval Queue.',
+        href: '/queue',
       });
     } else {
       await createNotification({
@@ -250,7 +346,7 @@ export async function POST(request: Request) {
       jobId: claimed.id,
       status: nextStatus,
       gatePassed: gate.passed,
-      reasons: gate.reasons,
+      reasons: recordedIssues,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

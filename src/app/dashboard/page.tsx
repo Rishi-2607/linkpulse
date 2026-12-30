@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { CalendarClock, CheckCircle2, History, ShieldAlert, Sparkles } from 'lucide-react';
 import AppShell from '@/components/AppShell';
 import { getDb, linkedinConnections, postJobs, schedules } from '@/db';
@@ -16,6 +16,7 @@ export default async function DashboardPage() {
   let tokenStatus: string | null = null;
   let nextSlotText = 'Not scheduled yet';
   let publishedCount = 0;
+  let pendingApprovalCount = 0;
   let recentHistory: Array<{
     id: string;
     cardHeadline: string | null;
@@ -53,6 +54,18 @@ export default async function DashboardPage() {
         nextSlotText = `${nextSched.localTime} ${nextSched.timezone}`;
       }
 
+      const [pubRow] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(postJobs)
+        .where(and(eq(postJobs.userId, userId), eq(postJobs.status, 'PUBLISHED')));
+      publishedCount = pubRow?.count ?? 0;
+
+      const [pendingRow] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(postJobs)
+        .where(and(eq(postJobs.userId, userId), eq(postJobs.status, 'AWAITING_APPROVAL')));
+      pendingApprovalCount = pendingRow?.count ?? 0;
+
       const jobs = await db
         .select({
           id: postJobs.id,
@@ -66,10 +79,9 @@ export default async function DashboardPage() {
         .from(postJobs)
         .where(eq(postJobs.userId, userId))
         .orderBy(desc(postJobs.createdAt))
-        .limit(10);
+        .limit(5);
 
-      publishedCount = jobs.filter((j) => j.status === 'PUBLISHED').length;
-      recentHistory = jobs.slice(0, 5);
+      recentHistory = jobs;
     } catch {
       // Render gracefully if DB is unconfigured in local preview
     }
@@ -90,12 +102,12 @@ export default async function DashboardPage() {
               LinkedIn token {tokenDaysLeft === 0 ? 'expired' : `expires in ${tokenDaysLeft} day(s)`}. Reconnect to keep publishing running.
             </span>
           </div>
-          <a
-            href="/api/linkedin/connect"
+          <Link
+            href="/login"
             className="rounded-full bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
           >
-            Reconnect LinkedIn
-          </a>
+            Refresh LinkedIn Login
+          </Link>
         </div>
       )}
 
@@ -134,9 +146,16 @@ export default async function DashboardPage() {
             <CheckCircle2 className="h-5 w-5" />
             {publishedCount}
           </p>
-          <Link href="/history" className="mt-1 inline-block text-xs font-semibold text-[#2563eb] hover:underline">
-            View full posted history →
-          </Link>
+          <div className="mt-1 flex items-center justify-between text-xs">
+            <Link href="/history" className="font-semibold text-[#2563eb] hover:underline">
+              Posted history →
+            </Link>
+            {pendingApprovalCount > 0 && (
+              <Link href="/queue" className="rounded-full bg-amber-50 px-2 py-0.5 font-semibold text-amber-700">
+                {pendingApprovalCount} pending
+              </Link>
+            )}
+          </div>
         </div>
       </section>
 

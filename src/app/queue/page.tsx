@@ -12,8 +12,11 @@ interface JobItem {
   cardHeadline: string | null;
   cardSubtext: string | null;
   imageUrl: string | null;
+  sourceTitleSnapshot: string | null;
+  sourceUrlSnapshot: string | null;
   scheduledForUtc: string;
   qualityIssues: string[];
+  lastError: string | null;
 }
 
 export default function QueuePage() {
@@ -23,13 +26,17 @@ export default function QueuePage() {
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
 
-  async function loadJobs() {
-    setLoading(true);
+  async function loadJobs(silent = false) {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/jobs');
       if (res.status === 401) {
-        setMessage('Sign in via /login to manage your approval queue.');
+        setMessage('Sign in with LinkedIn via /login to manage your approval queue.');
         setJobs([]);
+        return;
+      }
+      if (!res.ok) {
+        setMessage('Failed to load jobs.');
         return;
       }
       const data = (await res.json()) as { jobs?: JobItem[] };
@@ -37,13 +44,13 @@ export default function QueuePage() {
       setJobs(list);
       const first = list.find((j) => j.id === selectedId) ?? list[0];
       if (first) {
-        setSelectedId(first.id);
-        setEditorText(first.content ?? '');
+        setSelectedId((prev) => prev ?? first.id);
+        setEditorText((prev) => (silent && prev ? prev : first.content ?? ''));
       }
     } catch {
       setMessage('Could not load jobs.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -51,17 +58,30 @@ export default function QueuePage() {
     void loadJobs();
   }, []);
 
+  const hasInFlight = jobs.some((j) => j.status === 'SCHEDULED' || j.status === 'GENERATING');
+  useEffect(() => {
+    if (!hasInFlight) return;
+    const timer = window.setInterval(() => {
+      void loadJobs(true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [hasInFlight]);
+
   const active = jobs.find((j) => j.id === selectedId) ?? null;
 
   async function generateDraftNow() {
     setMessage(null);
-    const res = await fetch('/api/jobs', { method: 'POST', body: JSON.stringify({}) });
+    const res = await fetch('/api/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
     const data = (await res.json().catch(() => ({}))) as { error?: string; jobId?: string };
     if (!res.ok) {
       setMessage(data.error ?? 'Failed to enqueue draft.');
       return;
     }
-    setMessage('Draft queued! Refresh in a few seconds once AI generation completes.');
+    setMessage('Draft queued! Auto-refreshing until generation completes...');
     await loadJobs();
   }
 
@@ -75,8 +95,9 @@ export default function QueuePage() {
         action === 'edit' ? { action, content: editorText } : { action },
       ),
     });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
     if (!res.ok) {
-      setMessage('Action failed—please try again.');
+      setMessage(data.error ?? 'Action failed—please try again.');
       return;
     }
     setMessage(`Updated draft (${action}).`);
@@ -181,24 +202,37 @@ export default function QueuePage() {
             )}
 
             <div className="flex flex-wrap gap-2.5 border-t border-slate-100 pt-4">
+              {active.sourceUrlSnapshot && (
+                <a
+                  href={active.sourceUrlSnapshot}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mr-auto self-center text-xs font-semibold text-[#2563eb] hover:underline"
+                >
+                  Source: {active.sourceTitleSnapshot ?? 'Link'} ↗
+                </a>
+              )}
               <button
                 type="button"
+                disabled={!editorText.trim()}
                 onClick={() => runAction('edit')}
-                className="rounded-full border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:border-[#2563eb]"
+                className="rounded-full border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:border-[#2563eb] disabled:opacity-40"
               >
                 Save Edits
               </button>
               <button
                 type="button"
+                disabled={!active.content}
                 onClick={() => runAction('approve')}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#2563eb] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d4ed8]"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#2563eb] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-40"
               >
                 <Check className="h-3.5 w-3.5" /> Approve for Schedule
               </button>
               <button
                 type="button"
+                disabled={!active.content}
                 onClick={() => runAction('publish_now')}
-                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
               >
                 <Send className="h-3.5 w-3.5" /> Publish Now
               </button>

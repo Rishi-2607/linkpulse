@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { CheckCircle2, ArrowRight, ArrowLeft } from 'lucide-react';
 
@@ -27,8 +27,35 @@ export default function OnboardingPage() {
   const [daysOfWeek, setDaysOfWeek] = useState<number[]>([1, 3, 5]);
   const [localTime, setLocalTime] = useState('09:30');
   const [timezone, setTimezone] = useState('Asia/Kolkata');
+  const [liStatus, setLiStatus] = useState<{ connected: boolean; displayName: string | null; daysLeft: number | null } | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (detected) setTimezone(detected);
+
+    fetch('/api/linkedin/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { connected: boolean; displayName: string | null; daysLeft: number | null } | null) => {
+        if (d) setLiStatus(d);
+      })
+      .catch(() => {});
+
+    fetch('/api/preferences')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { preferences?: { niches?: string[]; tone?: string; imageMode?: 'CARD' | 'HYBRID' | 'TEXT_ONLY'; approvalMode?: 'MANUAL' | 'AUTO'; brandTheme?: { handle?: string; accent?: string } } } | null) => {
+        const p = d?.preferences;
+        if (!p) return;
+        if (p.niches?.length) setNiches(p.niches);
+        if (p.tone) setTone(p.tone);
+        if (p.imageMode) setImageMode(p.imageMode);
+        if (p.approvalMode) setApprovalMode(p.approvalMode);
+        if (p.brandTheme?.handle) setHandle(p.brandTheme.handle);
+        if (p.brandTheme?.accent) setAccent(p.brandTheme.accent);
+      })
+      .catch(() => {});
+  }, []);
 
   const toggleItem = <T,>(list: T[], item: T): T[] =>
     list.includes(item) ? list.filter((i) => i !== item) : [...list, item];
@@ -111,20 +138,30 @@ export default function OnboardingPage() {
         <div className="card-elevated rounded-2xl p-6 lg:col-span-3">
           {step === 1 && (
             <div className="space-y-4">
-              <h2 className="text-lg font-bold text-slate-900">1. Connect LinkedIn</h2>
-              <p className="text-sm text-slate-600">
-                LinkPulse uses LinkedIn&apos;s self-serve <code className="font-mono">w_member_social</code> scope.
-                Tokens last 60 days and our watchdog alerts you at 7d, 3d, and 1d before expiry.
-              </p>
-              <a
-                href="/api/linkedin/connect"
-                className="inline-flex items-center gap-2 rounded-full bg-[#2563eb] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#1d4ed8]"
-              >
-                Connect LinkedIn Account <ArrowRight className="h-4 w-4" />
-              </a>
-              <p className="text-xs text-slate-500">
-                You can skip this for now and still preview trends, drafts, and branded cards.
-              </p>
+              <h2 className="text-lg font-bold text-slate-900">1. LinkedIn Status</h2>
+              {liStatus?.connected ? (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+                  <p className="flex items-center gap-2 font-semibold">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                    Already connected as {liStatus.displayName ?? 'LinkedIn Member'}
+                  </p>
+                  <p className="mt-1 text-xs text-emerald-800">
+                    Token active ({liStatus.daysLeft ?? 0}d left). Your LinkedIn login already authorizes auto/manual publishing — no second connection needed.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <p className="text-sm text-slate-600">
+                    Sign in once with LinkedIn to authorize both workspace access and publishing (<code className="font-mono">w_member_social</code>).
+                  </p>
+                  <Link
+                    href="/login"
+                    className="inline-flex items-center gap-2 rounded-full bg-[#0A66C2] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#004182]"
+                  >
+                    Sign in with LinkedIn <ArrowRight className="h-4 w-4" />
+                  </Link>
+                </>
+              )}
             </div>
           )}
 

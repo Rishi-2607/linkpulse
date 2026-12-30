@@ -1,15 +1,30 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
-import { KeyRound, ShieldAlert, Trash2 } from 'lucide-react';
+import { CheckCircle2, KeyRound, ShieldAlert, Trash2 } from 'lucide-react';
+
+const ALL_NICHES = ['nextjs', 'react', 'ai-ml', 'web-dev', 'backend', 'devops', 'open-source', 'security'];
+
+interface LinkedInStatus {
+  connected: boolean;
+  displayName: string | null;
+  status: string | null;
+  daysLeft: number | null;
+  scopes: string[];
+}
 
 export default function SettingsPage() {
   const [approvalMode, setApprovalMode] = useState<'MANUAL' | 'AUTO'>('MANUAL');
   const [imageMode, setImageMode] = useState<'CARD' | 'HYBRID' | 'TEXT_ONLY'>('CARD');
   const [visibility, setVisibility] = useState<'CONNECTIONS' | 'PUBLIC'>('CONNECTIONS');
+  const [niches, setNiches] = useState<string[]>(['nextjs', 'react', 'ai-ml', 'web-dev']);
+  const [tone, setTone] = useState('insightful builder');
+  const [bannedText, setBannedText] = useState('');
   const [handle, setHandle] = useState('@linkpulse');
   const [accent, setAccent] = useState('#38BDF8');
+  const [liStatus, setLiStatus] = useState<LinkedInStatus | null>(null);
   const [provider, setProvider] = useState<'gemini' | 'groq' | 'cloudflare'>('gemini');
   const [apiKey, setApiKey] = useState('');
   const [accountId, setAccountId] = useState('');
@@ -17,13 +32,23 @@ export default function SettingsPage() {
   const [msg, setMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    fetch('/api/linkedin/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: LinkedInStatus | null) => {
+        if (d) setLiStatus(d);
+      })
+      .catch(() => {});
+
     fetch('/api/preferences')
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { preferences?: { approvalMode: 'MANUAL' | 'AUTO'; imageMode: 'CARD' | 'HYBRID' | 'TEXT_ONLY'; visibility: 'CONNECTIONS' | 'PUBLIC'; brandTheme: { handle: string; accent: string } } } | null) => {
+      .then((d: { preferences?: { approvalMode: 'MANUAL' | 'AUTO'; imageMode: 'CARD' | 'HYBRID' | 'TEXT_ONLY'; visibility: 'CONNECTIONS' | 'PUBLIC'; niches: string[]; tone: string; bannedPhrases: string[]; brandTheme: { handle: string; accent: string } } } | null) => {
         if (!d?.preferences) return;
         setApprovalMode(d.preferences.approvalMode);
         setImageMode(d.preferences.imageMode);
         setVisibility(d.preferences.visibility);
+        setNiches(d.preferences.niches ?? ['nextjs', 'react', 'ai-ml', 'web-dev']);
+        setTone(d.preferences.tone ?? 'insightful builder');
+        setBannedText((d.preferences.bannedPhrases ?? []).join(', '));
         setHandle(d.preferences.brandTheme.handle);
         setAccent(d.preferences.brandTheme.accent);
       })
@@ -39,6 +64,11 @@ export default function SettingsPage() {
 
   async function savePreferences() {
     setMsg(null);
+    const bannedPhrases = bannedText
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+
     const res = await fetch('/api/preferences', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -46,6 +76,9 @@ export default function SettingsPage() {
         approvalMode,
         imageMode,
         visibility,
+        niches,
+        tone,
+        bannedPhrases,
         brandTheme: {
           background: '#0F172A',
           surface: '#1E293B',
@@ -56,7 +89,7 @@ export default function SettingsPage() {
         },
       }),
     });
-    setMsg(res.ok ? 'Preferences saved.' : 'Sign in first on /login to save preferences.');
+    setMsg(res.ok ? 'Preferences saved.' : 'Sign in with LinkedIn on /login to save preferences.');
   }
 
   async function saveByok() {
@@ -146,6 +179,54 @@ export default function SettingsPage() {
               />
             </div>
           </div>
+          <div className="mt-4 space-y-4">
+            <div>
+              <label className="text-xs font-semibold text-slate-600">Tech Niches</label>
+              <div className="mt-1.5 flex flex-wrap gap-2">
+                {ALL_NICHES.map((n) => {
+                  const active = niches.includes(n);
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() =>
+                        setNiches((prev) =>
+                          prev.includes(n) ? prev.filter((x) => x !== n) : [...prev, n],
+                        )
+                      }
+                      className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                        active
+                          ? 'border-[#2563eb] bg-[#eff6ff] text-[#2563eb]'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="text-xs font-semibold text-slate-600">Writing Tone</label>
+                <input
+                  value={tone}
+                  onChange={(e) => setTone(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-600">Banned Phrases (comma-separated)</label>
+                <input
+                  value={bannedText}
+                  onChange={(e) => setBannedText(e.target.value)}
+                  placeholder="game-changer, let's delve in"
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+          </div>
+
           <div className="mt-4 flex flex-wrap items-center gap-4">
             <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
               Card Accent
@@ -168,27 +249,56 @@ export default function SettingsPage() {
 
         {/* LinkedIn Connection */}
         <section className="card-elevated rounded-2xl p-6">
-          <h2 className="text-base font-bold text-slate-900">LinkedIn Connection (60-Day Token)</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Self-serve LinkedIn tokens expire every 60 days with no refresh token. Reconnect here anytime.
-          </p>
+          <h2 className="text-base font-bold text-slate-900">LinkedIn Login & Publishing</h2>
+          {liStatus?.connected ? (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                <span>
+                  Connected as <strong>{liStatus.displayName ?? 'LinkedIn Member'}</strong> ·{' '}
+                  <span className="font-mono">{liStatus.daysLeft ?? 0}d left</span> — used for both login and auto/manual publishing.
+                </span>
+              </div>
+              {(liStatus.daysLeft ?? 0) <= 7 && (
+                <Link
+                  href="/login"
+                  className="rounded-full bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                >
+                  Refresh Login
+                </Link>
+              )}
+            </div>
+          ) : (
+            <p className="mt-1 text-sm text-slate-600">
+              Not currently connected. Sign in once with LinkedIn to enable both workspace access and publishing.
+            </p>
+          )}
           <div className="mt-4 flex flex-wrap gap-3">
-            <a
-              href="/api/linkedin/connect"
-              className="rounded-full bg-[#2563eb] px-5 py-2 text-xs font-semibold text-white hover:bg-[#1d4ed8]"
-            >
-              Connect / Reconnect LinkedIn
-            </a>
-            <button
-              type="button"
-              onClick={async () => {
-                const res = await fetch('/api/linkedin/disconnect', { method: 'POST' });
-                setMsg(res.ok ? 'LinkedIn disconnected and schedules paused.' : 'Sign in first.');
-              }}
-              className="rounded-full border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:border-rose-300 hover:text-rose-600"
-            >
-              Disconnect LinkedIn
-            </button>
+            {!liStatus?.connected && (
+              <Link
+                href="/login"
+                className="rounded-full bg-[#0A66C2] px-5 py-2 text-xs font-semibold text-white hover:bg-[#004182]"
+              >
+                Sign in with LinkedIn
+              </Link>
+            )}
+            {liStatus?.connected && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await fetch('/api/linkedin/disconnect', { method: 'POST' });
+                  if (res.ok) {
+                    setMsg('LinkedIn disconnected and schedules paused.');
+                    setLiStatus({ ...liStatus, connected: false, status: 'REVOKED' });
+                  } else {
+                    setMsg('Sign in first.');
+                  }
+                }}
+                className="rounded-full border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:border-rose-300 hover:text-rose-600"
+              >
+                Disconnect LinkedIn
+              </button>
+            )}
           </div>
         </section>
 

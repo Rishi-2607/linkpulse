@@ -67,9 +67,11 @@ export default function AppShell({
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-slate-200 bg-white lg:flex">
         <div className="flex h-16 items-center gap-2.5 border-b border-slate-100 px-5">
           <Link href="/" className="flex items-center gap-2.5 font-bold tracking-tight text-slate-900">
-            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#2563eb] to-[#0ea5e9] text-white shadow-sm">
-              <Sparkles className="h-4 w-4" />
-            </span>
+            <img
+              src="/logo.png"
+              alt="LinkPulse logo"
+              className="h-8 w-8 rounded-xl object-cover shadow-sm"
+            />
             <span>LinkPulse</span>
           </Link>
         </div>
@@ -158,9 +160,11 @@ export default function AppShell({
       {/* Mobile Header */}
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white/90 px-4 backdrop-blur lg:hidden">
         <Link href="/" className="flex items-center gap-2 font-bold text-slate-900">
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[#2563eb] to-[#0ea5e9] text-white">
-            <Sparkles className="h-3.5 w-3.5" />
-          </span>
+          <img
+            src="/logo.png"
+            alt="LinkPulse logo"
+            className="h-7 w-7 rounded-lg object-cover shadow-sm"
+          />
           LinkPulse
         </Link>
         <button
@@ -198,10 +202,10 @@ export default function AppShell({
 
       {/* Main Content */}
       <main className="lg:pl-60">
-        <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-10">
-          <div className="mb-8">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">{title}</h1>
-            {subtitle && <p className="mt-1 text-sm text-slate-600">{subtitle}</p>}
+        <div className="mx-auto max-w-[1440px] px-5 py-7 sm:px-8 lg:px-10">
+          <div className="mb-7">
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">{title}</h1>
+            {subtitle && <p className="mt-1.5 text-sm leading-relaxed text-slate-600">{subtitle}</p>}
           </div>
           {children}
         </div>

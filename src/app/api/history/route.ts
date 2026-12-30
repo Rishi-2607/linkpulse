@@ -61,12 +61,18 @@ export async function GET(request: Request) {
     id: r.id,
     status: r.status,
     isDryRun: r.isDryRun,
+    topicKind: r.topicKind,
+    postFormatUsed: r.postFormatUsed,
     cardHeadline: r.cardHeadline,
     cardSubtext: r.cardSubtext,
     content: r.content,
     altText: r.altText,
-    imageUrl: r.imageUrl ?? (r.cardHeadline ? `/api/jobs/${r.id}/card-preview` : null),
-    hasStoredBlob: Boolean(r.imageStorageKey),
+    imageUrl: r.mediaId
+      ? `/api/media/${r.mediaId}`
+      : r.imageModeUsed === 'TEXT_ONLY'
+        ? null
+        : r.imageUrl ?? (r.cardHeadline ? `/api/jobs/${r.id}/card-preview` : null),
+    hasStoredBlob: Boolean(r.mediaId || r.imageStorageKey),
     linkedinPostUrn: r.linkedinPostUrn,
     permalink: buildLinkedInPermalink(r.linkedinPostUrn, r.isDryRun),
     publishModeSnapshot: r.publishModeSnapshot,

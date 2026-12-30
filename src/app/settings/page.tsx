@@ -4,8 +4,10 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { CheckCircle2, KeyRound, ShieldAlert, Trash2 } from 'lucide-react';
+import { POST_FORMAT_LIST, type ImageMode, type PostFormat } from '@/lib/post-formats';
+import { ALL_NICHE_IDS } from '@/lib/trends/categories';
 
-const ALL_NICHES = ['nextjs', 'react', 'ai-ml', 'web-dev', 'backend', 'devops', 'open-source', 'security'];
+const ALL_NICHES = ALL_NICHE_IDS;
 
 interface LinkedInStatus {
   connected: boolean;
@@ -17,7 +19,8 @@ interface LinkedInStatus {
 
 export default function SettingsPage() {
   const [approvalMode, setApprovalMode] = useState<'MANUAL' | 'AUTO'>('MANUAL');
-  const [imageMode, setImageMode] = useState<'CARD' | 'HYBRID' | 'TEXT_ONLY'>('CARD');
+  const [imageMode, setImageMode] = useState<ImageMode>('AI_IMAGE');
+  const [defaultPostFormat, setDefaultPostFormat] = useState<PostFormat>('RANDOM');
   const [visibility, setVisibility] = useState<'CONNECTIONS' | 'PUBLIC'>('CONNECTIONS');
   const [niches, setNiches] = useState<string[]>(['nextjs', 'react', 'ai-ml', 'web-dev']);
   const [tone, setTone] = useState('insightful builder');
@@ -41,10 +44,11 @@ export default function SettingsPage() {
 
     fetch('/api/preferences')
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { preferences?: { approvalMode: 'MANUAL' | 'AUTO'; imageMode: 'CARD' | 'HYBRID' | 'TEXT_ONLY'; visibility: 'CONNECTIONS' | 'PUBLIC'; niches: string[]; tone: string; bannedPhrases: string[]; brandTheme: { handle: string; accent: string } } } | null) => {
+      .then((d: { preferences?: { approvalMode: 'MANUAL' | 'AUTO'; imageMode: ImageMode; defaultPostFormat?: PostFormat; visibility: 'CONNECTIONS' | 'PUBLIC'; niches: string[]; tone: string; bannedPhrases: string[]; brandTheme: { handle: string; accent: string } } } | null) => {
         if (!d?.preferences) return;
         setApprovalMode(d.preferences.approvalMode);
         setImageMode(d.preferences.imageMode);
+        if (d.preferences.defaultPostFormat) setDefaultPostFormat(d.preferences.defaultPostFormat);
         setVisibility(d.preferences.visibility);
         setNiches(d.preferences.niches ?? ['nextjs', 'react', 'ai-ml', 'web-dev']);
         setTone(d.preferences.tone ?? 'insightful builder');
@@ -75,6 +79,7 @@ export default function SettingsPage() {
       body: JSON.stringify({
         approvalMode,
         imageMode,
+        defaultPostFormat,
         visibility,
         niches,
         tone,
@@ -135,27 +140,42 @@ export default function SettingsPage() {
         {/* Preferences & Branding */}
         <section className="card-elevated rounded-2xl p-6">
           <h2 className="text-base font-bold text-slate-900">Publishing & Brand Card</h2>
-          <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             <div>
-              <label className="text-xs font-semibold text-slate-600">Approval Mode</label>
+              <label className="text-xs font-semibold text-slate-600">Review Mode</label>
               <select
                 value={approvalMode}
                 onChange={(e) => setApprovalMode(e.target.value as 'MANUAL' | 'AUTO')}
                 className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
               >
-                <option value="MANUAL">Manual Approval</option>
+                <option value="MANUAL">Preview Draft First</option>
                 <option value="AUTO">Auto-Publish</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-600">Default Post Format</label>
+              <select
+                value={defaultPostFormat}
+                onChange={(e) => setDefaultPostFormat(e.target.value as PostFormat)}
+                className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+              >
+                {POST_FORMAT_LIST.map((fmt) => (
+                  <option key={fmt.key} value={fmt.key}>
+                    {fmt.label}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
               <label className="text-xs font-semibold text-slate-600">Visual Mode</label>
               <select
                 value={imageMode}
-                onChange={(e) => setImageMode(e.target.value as 'CARD' | 'HYBRID' | 'TEXT_ONLY')}
+                onChange={(e) => setImageMode(e.target.value as ImageMode)}
                 className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
               >
-                <option value="CARD">Satori Card ($0 quota)</option>
-                <option value="HYBRID">FLUX + Card Overlay</option>
+                <option value="HYBRID">AI Visual + Card</option>
+                <option value="AI_IMAGE">AI Visual Only</option>
+                <option value="CARD">Branded Card ($0 quota)</option>
                 <option value="TEXT_ONLY">Text Only</option>
               </select>
             </div>

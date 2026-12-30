@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { getDb, userPreferences } from '@/db';
 import { getAuthenticatedUserId } from '@/lib/auth-session';
 
+import { ALL_POST_FORMATS, IMAGE_MODES } from '@/lib/post-formats';
+
 const prefsSchema = z.object({
   niches: z.array(z.string().min(2).max(32)).min(1).max(10).optional(),
   tone: z.string().min(3).max(80).optional(),
@@ -19,11 +21,12 @@ const prefsSchema = z.object({
       handle: z.string().min(1).max(40),
     })
     .optional(),
-  imageMode: z.enum(['CARD', 'HYBRID', 'TEXT_ONLY']).optional(),
+  imageMode: z.enum(IMAGE_MODES).optional(),
+  defaultPostFormat: z.enum(ALL_POST_FORMATS).optional(),
   approvalMode: z.enum(['MANUAL', 'AUTO']).optional(),
   includeSourceLink: z.boolean().optional(),
   textOnlyFallback: z.boolean().optional(),
-  dailyPostCap: z.number().int().min(1).max(2).optional(),
+  dailyPostCap: z.number().int().min(1).max(5).optional(),
   visibility: z.enum(['CONNECTIONS', 'PUBLIC']).optional(),
 });
 

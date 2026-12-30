@@ -23,9 +23,11 @@ export function LandingNavbar() {
     <header className="sticky top-0 z-40 border-b border-sky-100/80 bg-white/80 backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
         <Link href="/" className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#2563eb] to-[#0ea5e9] text-white shadow-sm">
-            <Sparkles className="h-4 w-4" />
-          </span>
+          <img
+            src="/logo.png"
+            alt="LinkPulse logo"
+            className="h-8 w-8 rounded-xl object-cover shadow-sm"
+          />
           <span>LinkPulse</span>
         </Link>
 

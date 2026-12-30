@@ -24,8 +24,24 @@ export const linkedinConnectionStatusEnum = pgEnum('linkedin_connection_status',
 ]);
 
 export const aiProviderEnum = pgEnum('ai_provider', ['gemini', 'groq', 'cloudflare']);
-export const imageModeEnum = pgEnum('image_mode', ['CARD', 'HYBRID', 'TEXT_ONLY']);
+export const imageModeEnum = pgEnum('image_mode', [
+  'CARD',
+  'HYBRID',
+  'AI_IMAGE',
+  'CUSTOM_UPLOAD',
+  'TEXT_ONLY',
+]);
 export const approvalModeEnum = pgEnum('approval_mode', ['MANUAL', 'AUTO']);
+export const postFormatEnum = pgEnum('post_format', [
+  'ARTICLE',
+  'INFORMATIONAL',
+  'KNOWLEDGE',
+  'LISTICLE',
+  'BUILDER_STORY',
+  'RANDOM',
+]);
+export const topicKindEnum = pgEnum('topic_kind', ['TRENDING', 'CUSTOM']);
+export const mediaKindEnum = pgEnum('media_kind', ['CUSTOM_UPLOAD', 'AI_GENERATED']);
 
 export const postJobStatusEnum = pgEnum('post_job_status', [
   'SCHEDULED',
@@ -146,7 +162,8 @@ export const userPreferences = pgTable(
         handle: '@linkpulse',
       })
       .notNull(),
-    imageMode: imageModeEnum('image_mode').default('CARD').notNull(),
+    imageMode: imageModeEnum('image_mode').default('AI_IMAGE').notNull(),
+    defaultPostFormat: postFormatEnum('default_post_format').default('RANDOM').notNull(),
     approvalMode: approvalModeEnum('approval_mode').default('MANUAL').notNull(),
     includeSourceLink: boolean('include_source_link').default(true).notNull(),
     textOnlyFallback: boolean('text_only_fallback').default(true).notNull(),
@@ -170,6 +187,10 @@ export const schedules = pgTable(
     timezone: text('timezone').default('Asia/Kolkata').notNull(),
     leadTimeMinutes: integer('lead_time_minutes').default(60).notNull(),
     jitterSeconds: integer('jitter_seconds').default(0).notNull(),
+    nicheFilterOverride: text('niche_filter_override').array(),
+    postFormatOverride: postFormatEnum('post_format_override'),
+    imageModeOverride: imageModeEnum('image_mode_override'),
+    approvalModeOverride: approvalModeEnum('approval_mode_override'),
     enabled: boolean('enabled').default(true).notNull(),
     nextRunAtUtc: timestamp('next_run_at_utc', { withTimezone: true }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -202,6 +223,24 @@ export const trendTopics = pgTable(
   ],
 );
 
+export const postMedia = pgTable(
+  'post_media',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: mediaKindEnum('kind').notNull(),
+    contentType: text('content_type').notNull(), // 'image/png' | 'image/jpeg'
+    byteSize: integer('byte_size').notNull(),
+    sha256: text('sha256').notNull(),
+    dataBase64: text('data_base64').notNull(),
+    originalFilename: text('original_filename'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('post_media_user_created_idx').on(table.userId, table.createdAt)],
+);
+
 export const postJobs = pgTable(
   'post_jobs',
   {
@@ -211,6 +250,13 @@ export const postJobs = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     scheduleId: uuid('schedule_id').references(() => schedules.id, { onDelete: 'set null' }),
     topicId: uuid('topic_id').references(() => trendTopics.id, { onDelete: 'set null' }),
+    mediaId: uuid('media_id').references(() => postMedia.id, { onDelete: 'set null' }),
+    topicKind: topicKindEnum('topic_kind').default('TRENDING').notNull(),
+    customNotes: text('custom_notes'),
+    postFormatRequested: postFormatEnum('post_format_requested').default('RANDOM').notNull(),
+    postFormatUsed: postFormatEnum('post_format_used'),
+    approvalModeOverride: approvalModeEnum('approval_mode_override'),
+    requestedImageMode: imageModeEnum('requested_image_mode'),
     idempotencyKey: text('idempotency_key').notNull(),
     scheduledForUtc: timestamp('scheduled_for_utc', { withTimezone: true }).notNull(),
     status: postJobStatusEnum('status').default('SCHEDULED').notNull(),

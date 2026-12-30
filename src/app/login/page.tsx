@@ -9,9 +9,11 @@ export default function LoginPage() {
     <main className="hero-sky-bg flex min-h-screen items-center justify-center px-4 py-16">
       <div className="card-elevated w-full max-w-md rounded-3xl p-8 sm:p-10">
         <Link href="/" className="inline-flex items-center gap-2 font-bold text-slate-900">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#2563eb] to-[#0ea5e9] text-white">
-            <Sparkles className="h-4 w-4" />
-          </span>
+          <img
+            src="/logo.png"
+            alt="LinkPulse logo"
+            className="h-8 w-8 rounded-xl object-cover shadow-sm"
+          />
           LinkPulse
         </Link>
 

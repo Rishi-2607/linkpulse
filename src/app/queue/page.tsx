@@ -1,20 +1,45 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
-import { Check, Send, SkipForward, Sparkles } from 'lucide-react';
+import PostComposerModal from '@/components/PostComposerModal';
+import {
+  Check,
+  ImagePlus,
+  Loader2,
+  PenSquare,
+  RefreshCw,
+  Send,
+  SkipForward,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import {
+  POST_FORMAT_LIST,
+  POST_FORMAT_META,
+  type ImageMode,
+  type PostFormat,
+} from '@/lib/post-formats';
+import { uploadPostImage } from '@/lib/client-image';
 
 interface JobItem {
   id: string;
   status: string;
+  topicKind?: 'TRENDING' | 'CUSTOM';
+  postFormatRequested?: PostFormat;
+  postFormatUsed?: PostFormat | null;
+  imageModeUsed?: ImageMode | null;
+  aiProviderUsed?: string | null;
   content: string | null;
   altText: string | null;
   cardHeadline: string | null;
   cardSubtext: string | null;
   imageUrl: string | null;
+  hasCustomMedia?: boolean;
   sourceTitleSnapshot: string | null;
   sourceUrlSnapshot: string | null;
   scheduledForUtc: string;
+  updatedAt?: string;
   qualityIssues: string[];
   lastError: string | null;
 }
@@ -23,10 +48,29 @@ export default function QueuePage() {
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editorText, setEditorText] = useState('');
+  const [headlineText, setHeadlineText] = useState('');
+  const [subtextText, setSubtextText] = useState('');
+  const [altText, setAltText] = useState('');
+  const [regenFormat, setRegenFormat] = useState<PostFormat>('RANDOM');
+  const [regenImageMode, setRegenImageMode] = useState<'AI_IMAGE' | 'HYBRID' | 'CARD'>('AI_IMAGE');
+  const [isDirty, setIsDirty] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
+  const [composerOpen, setComposerOpen] = useState(false);
 
-  async function loadJobs(silent = false) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  function syncEditor(job: JobItem) {
+    setEditorText(job.content ?? '');
+    setHeadlineText(job.cardHeadline ?? '');
+    setSubtextText(job.cardSubtext ?? '');
+    setAltText(job.altText ?? '');
+    if (job.postFormatUsed) setRegenFormat(job.postFormatUsed);
+    setIsDirty(false);
+  }
+
+  async function loadJobs(silent = false, forceSelectId?: string) {
     if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/jobs');
@@ -42,10 +86,15 @@ export default function QueuePage() {
       const data = (await res.json()) as { jobs?: JobItem[] };
       const list = data.jobs ?? [];
       setJobs(list);
-      const first = list.find((j) => j.id === selectedId) ?? list[0];
+      const targetId = forceSelectId ?? selectedId;
+      const first = list.find((j) => j.id === targetId) ?? list[0];
       if (first) {
-        setSelectedId((prev) => prev ?? first.id);
-        setEditorText((prev) => (silent && prev ? prev : first.content ?? ''));
+        const switchedJob = first.id !== selectedId || Boolean(forceSelectId);
+        // Always sync freshly generated content when switching jobs OR when user has no unsaved edits
+        if (!silent || switchedJob || !isDirty) {
+          setSelectedId(first.id);
+          syncEditor(first);
+        }
       }
     } catch {
       setMessage('Could not load jobs.');
@@ -63,13 +112,104 @@ export default function QueuePage() {
     if (!hasInFlight) return;
     const timer = window.setInterval(() => {
       void loadJobs(true);
-    }, 3000);
+    }, 1500);
     return () => window.clearInterval(timer);
-  }, [hasInFlight]);
+  }, [hasInFlight, selectedId, isDirty]);
 
   const active = jobs.find((j) => j.id === selectedId) ?? null;
 
-  async function generateDraftNow() {
+  async function runAction(
+    action:
+      | 'edit'
+      | 'approve'
+      | 'publish_now'
+      | 'skip'
+      | 'regenerate_image'
+      | 'regenerate_draft'
+      | 'remove_media'
+      | 'set_image_mode',
+    extra?: Record<string, unknown>,
+  ) {
+    if (!active) return;
+    setMessage(null);
+    setBusyAction(action);
+    try {
+      const payload =
+        action === 'edit'
+          ? {
+              action,
+              content: editorText,
+              cardHeadline: headlineText || undefined,
+              cardSubtext: subtextText || undefined,
+              altText: altText || undefined,
+            }
+          : action === 'regenerate_image'
+            ? {
+                action,
+                imageMode: regenImageMode,
+                content: editorText || undefined,
+              }
+            : action === 'regenerate_draft'
+              ? {
+                  action,
+                  postFormat: regenFormat,
+                }
+              : { action, ...extra };
+
+      const res = await fetch(`/api/jobs/${active.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string; imageSource?: string };
+      if (!res.ok) {
+        setMessage(data.error ?? 'Action failed — please try again.');
+        return;
+      }
+
+      const labels: Record<string, string> = {
+        edit: 'Saved your edits.',
+        approve: 'Approved for scheduled publishing.',
+        publish_now: 'Queued for immediate LinkedIn publishing!',
+        skip: 'Skipped draft.',
+        regenerate_image: `Regenerated visual from your current post (${data.imageSource ?? regenImageMode}).`,
+        regenerate_draft: `Re-drafting in ${POST_FORMAT_META[regenFormat].label} format...`,
+        remove_media: 'Removed uploaded image.',
+        set_image_mode: 'Updated visual mode.',
+      };
+      setMessage(labels[action] ?? `Updated draft (${action}).`);
+      await loadJobs(false, active.id);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleSwapUpload(file: File | undefined) {
+    if (!active || !file) return;
+    setBusyAction('upload');
+    setMessage(null);
+    try {
+      const uploaded = await uploadPostImage(file);
+      const res = await fetch(`/api/jobs/${active.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'attach_media', mediaId: uploaded.mediaId }),
+      });
+      if (!res.ok) {
+        setMessage('Uploaded image could not be attached to draft.');
+        return;
+      }
+      setMessage('Custom image attached to this draft!');
+      await loadJobs(false, active.id);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setBusyAction(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
+  async function generateQuickDraft() {
     setMessage(null);
     const res = await fetch('/api/jobs', {
       method: 'POST',
@@ -81,127 +221,304 @@ export default function QueuePage() {
       setMessage(data.error ?? 'Failed to enqueue draft.');
       return;
     }
-    setMessage('Draft queued! Auto-refreshing until generation completes...');
-    await loadJobs();
-  }
-
-  async function runAction(action: 'edit' | 'approve' | 'publish_now' | 'skip') {
-    if (!active) return;
-    setMessage(null);
-    const res = await fetch(`/api/jobs/${active.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        action === 'edit' ? { action, content: editorText } : { action },
-      ),
-    });
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setMessage(data.error ?? 'Action failed—please try again.');
-      return;
-    }
-    setMessage(`Updated draft (${action}).`);
-    await loadJobs();
+    setMessage('Draft queued from top trending topic! Auto-refreshing...');
+    await loadJobs(false, data.jobId);
   }
 
   return (
     <AppShell
       title="Approval Queue"
-      subtitle="Review, edit, approve, publish immediately, or skip scheduled LinkedIn drafts."
+      subtitle="Preview, edit commentary, swap or regenerate images from your content, switch post formats, and approve or publish."
     >
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-slate-600">
-          {jobs.length} draft(s) in queue
+        <p className="text-sm font-medium text-slate-600">
+          {jobs.length} post(s) in queue
         </p>
-        <button
-          type="button"
-          onClick={generateDraftNow}
-          className="inline-flex items-center gap-2 rounded-full bg-[#2563eb] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1d4ed8]"
-        >
-          <Sparkles className="h-4 w-4" /> Generate Draft Now
-        </button>
+        <div className="flex flex-wrap gap-2.5">
+          <button
+            type="button"
+            onClick={() => setComposerOpen(true)}
+            className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-800 shadow-xs transition hover:border-[#2563eb] hover:text-[#2563eb]"
+          >
+            <PenSquare className="h-3.5 w-3.5" /> + Custom Topic Post
+          </button>
+          <button
+            type="button"
+            onClick={() => void generateQuickDraft()}
+            className="inline-flex items-center gap-2 rounded-full bg-[#2563eb] px-5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#1d4ed8]"
+          >
+            <Sparkles className="h-3.5 w-3.5" /> Quick Draft from Trend
+          </button>
+        </div>
       </div>
 
       {message && (
-        <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-slate-800">
+        <div className="mb-5 rounded-2xl border border-sky-200 bg-sky-50 px-5 py-3 text-sm font-medium text-slate-800">
           {message}
         </div>
       )}
 
       {loading ? (
-        <div className="card-elevated rounded-2xl p-8 text-sm text-slate-500">Loading queue...</div>
+        <div className="card-elevated rounded-3xl p-8 text-sm text-slate-500">Loading queue...</div>
       ) : !active ? (
-        <div className="card-elevated rounded-2xl p-10 text-center text-sm text-slate-500">
-          Queue is empty. Click <strong>Generate Draft Now</strong> or pick a story inside <strong>Trends</strong>.
+        <div className="card-elevated rounded-3xl p-12 text-center text-sm text-slate-500">
+          Queue is empty. Click <strong>+ Custom Topic Post</strong>, <strong>Quick Draft from Trend</strong>, or pick a story in <strong>Trend Explorer</strong>.
         </div>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-5">
+        <div className="grid gap-6 lg:grid-cols-12">
           {/* Job Selector */}
-          <div className="space-y-2 lg:col-span-2">
-            {jobs.map((job) => (
-              <button
-                key={job.id}
-                type="button"
-                onClick={() => {
-                  setSelectedId(job.id);
-                  setEditorText(job.content ?? '');
-                }}
-                className={`w-full rounded-2xl border p-4 text-left transition ${
-                  job.id === active.id
-                    ? 'border-[#2563eb] bg-[#eff6ff]'
-                    : 'border-slate-200 bg-white hover:border-sky-200'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-sm font-bold text-slate-900">
-                    {job.cardHeadline ?? 'Generating draft...'}
-                  </span>
-                  <span className="shrink-0 rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
-                    {job.status}
-                  </span>
-                </div>
-                <p className="mt-1 font-mono text-xs text-slate-500">
-                  {new Date(job.scheduledForUtc).toLocaleString()}
-                </p>
-              </button>
-            ))}
+          <div className="space-y-2.5 lg:col-span-4">
+            {jobs.map((job) => {
+              const isSelected = job.id === active.id;
+              const fmtLabel = job.postFormatUsed
+                ? POST_FORMAT_META[job.postFormatUsed]?.shortLabel
+                : null;
+              return (
+                <button
+                  key={job.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedId(job.id);
+                    syncEditor(job);
+                  }}
+                  className={`w-full rounded-2xl border p-4 text-left transition ${
+                    isSelected
+                      ? 'border-[#2563eb] bg-[#eff6ff] shadow-xs'
+                      : 'border-slate-200 bg-white hover:border-sky-200'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-sm font-bold leading-snug text-slate-900 line-clamp-2">
+                      {job.cardHeadline ?? job.sourceTitleSnapshot ?? 'Generating draft...'}
+                    </span>
+                    <span className="shrink-0 rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-600">
+                      {job.status}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+                    <span
+                      className={`rounded-full px-2 py-0.5 ${
+                        job.topicKind === 'CUSTOM'
+                          ? 'bg-violet-100 text-violet-700'
+                          : 'bg-sky-100 text-sky-700'
+                      }`}
+                    >
+                      {job.topicKind === 'CUSTOM' ? 'Custom' : 'Trending'}
+                    </span>
+                    {fmtLabel && (
+                      <span className="rounded-full bg-white px-2 py-0.5 text-slate-600">
+                        {fmtLabel}
+                      </span>
+                    )}
+                    {job.imageModeUsed && (
+                      <span className="rounded-full bg-white px-2 py-0.5 text-slate-500">
+                        {job.imageModeUsed.replace('_', ' ')}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1.5 font-mono text-[11px] text-slate-400">
+                    {new Date(job.scheduledForUtc).toLocaleString()}
+                  </p>
+                </button>
+              );
+            })}
           </div>
 
-          {/* Editor + LinkedIn Preview */}
-          <div className="card-elevated space-y-5 rounded-2xl p-6 lg:col-span-3">
-            <div>
-              <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-600">
-                <span>Post Commentary (Plain Text)</span>
-                <span className={editorText.length > 3000 ? 'text-rose-600' : 'text-slate-400'}>
-                  {editorText.length} / 3000
+          {/* Editor + Visual Controls */}
+          <div className="card-elevated space-y-5 rounded-3xl p-6 lg:col-span-8">
+            {/* Top Status Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+                <span
+                  className={`rounded-full px-2.5 py-1 ${
+                    active.topicKind === 'CUSTOM'
+                      ? 'bg-violet-100 text-violet-700'
+                      : 'bg-sky-100 text-sky-700'
+                  }`}
+                >
+                  {active.topicKind === 'CUSTOM' ? 'Custom Topic' : 'Trending Topic'}
                 </span>
+                {active.postFormatUsed && (
+                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">
+                    Format: {POST_FORMAT_META[active.postFormatUsed]?.label}
+                  </span>
+                )}
+                {active.aiProviderUsed && (
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-700">
+                    AI: {active.aiProviderUsed}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <select
+                  value={regenFormat}
+                  onChange={(e) => setRegenFormat(e.target.value as PostFormat)}
+                  aria-label="Select format to re-draft"
+                  className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
+                >
+                  {POST_FORMAT_LIST.map((fmt) => (
+                    <option key={fmt.key} value={fmt.key}>
+                      {fmt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => void runAction('regenerate_draft')}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-[#2563eb] hover:text-[#2563eb] disabled:opacity-50"
+                >
+                  {busyAction === 'regenerate_draft' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  Re-draft
+                </button>
+              </div>
+            </div>
+
+            {/* Post Text Editor */}
+            <div>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-600">
+                <span>Post Commentary (Plain Text)</span>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void runAction('regenerate_draft')}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#eff6ff] px-3 py-1 text-[11px] font-bold text-[#2563eb] transition hover:bg-[#dbeafe] disabled:opacity-50"
+                  >
+                    {busyAction === 'regenerate_draft' ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3 w-3" />
+                    )}
+                    Regenerate Content
+                  </button>
+                  <span className={editorText.length > 3000 ? 'text-rose-600' : 'text-slate-400'}>
+                    {editorText.length} / 3000
+                  </span>
+                </div>
               </div>
               <textarea
-                rows={9}
+                rows={10}
                 value={editorText}
-                onChange={(e) => setEditorText(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm leading-relaxed text-slate-900 outline-none focus:border-[#2563eb] focus:bg-white"
+                placeholder={
+                  active.status === 'SCHEDULED' || active.status === 'GENERATING'
+                    ? 'Generating LinkedIn post content...'
+                    : 'No content yet — click Regenerate Content above or type your own post.'
+                }
+                onChange={(e) => {
+                  setEditorText(e.target.value);
+                  setIsDirty(true);
+                }}
+                className="w-full rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-sm leading-relaxed text-slate-900 outline-none focus:border-[#2563eb] focus:bg-white"
               />
             </div>
 
             {active.qualityIssues.length > 0 && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                <strong>Quality guardrails:</strong> {active.qualityIssues.join(' · ')}
+                <strong>Guardrail notes:</strong> {active.qualityIssues.join(' · ')}
               </div>
             )}
 
-            {active.imageUrl && (
-              <div className="overflow-hidden rounded-2xl border border-slate-200">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={active.imageUrl}
-                  alt={active.altText ?? 'Generated LinkedIn visual'}
-                  className="h-auto w-full object-cover"
+            {/* Visual Preview & Controls */}
+            <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Post Visual ({active.imageModeUsed ?? 'CARD'})
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => void handleSwapUpload(e.target.files?.[0])}
+                  />
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-[#2563eb]"
+                  >
+                    <ImagePlus className="h-3.5 w-3.5" /> Upload / Replace
+                  </button>
+                  <select
+                    value={regenImageMode}
+                    onChange={(e) =>
+                      setRegenImageMode(e.target.value as 'AI_IMAGE' | 'HYBRID' | 'CARD')
+                    }
+                    aria-label="Visual generation mode"
+                    className="rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+                  >
+                    <option value="AI_IMAGE">Clean Visual (No Text)</option>
+                    <option value="HYBRID">Visual + Text Overlay</option>
+                    <option value="CARD">Branded Text Card</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void runAction('regenerate_image')}
+                    className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2563eb] disabled:opacity-50"
+                  >
+                    {busyAction === 'regenerate_image' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    Regen Image
+                  </button>
+                  {active.imageUrl && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        void runAction('set_image_mode', { imageMode: 'TEXT_ONLY' })
+                      }
+                      className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Text Only
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {active.imageUrl ? (
+                <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-900">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={`${active.imageUrl}${active.imageUrl.includes('?') ? '&' : '?'}v=${encodeURIComponent(active.updatedAt ?? active.cardHeadline ?? '')}`}
+                    alt={altText || active.altText || 'Generated LinkedIn visual'}
+                    className="h-auto w-full object-cover"
+                  />
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-xs text-slate-500">
+                  Text-only post — no image will be attached. Upload an image or click <strong>Regen Image</strong> to add one.
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <input
+                  value={headlineText}
+                  onChange={(e) => setHeadlineText(e.target.value)}
+                  placeholder="Card headline"
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#2563eb]"
+                />
+                <input
+                  value={altText}
+                  onChange={(e) => setAltText(e.target.value)}
+                  placeholder="Accessible alt text"
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#2563eb]"
                 />
               </div>
-            )}
+            </div>
 
-            <div className="flex flex-wrap gap-2.5 border-t border-slate-100 pt-4">
+            {/* Bottom Action Bar */}
+            <div className="flex flex-wrap items-center gap-2.5 border-t border-slate-100 pt-4">
               {active.sourceUrlSnapshot && (
                 <a
                   href={active.sourceUrlSnapshot}
@@ -214,31 +531,32 @@ export default function QueuePage() {
               )}
               <button
                 type="button"
-                disabled={!editorText.trim()}
-                onClick={() => runAction('edit')}
-                className="rounded-full border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:border-[#2563eb] disabled:opacity-40"
+                disabled={!editorText.trim() || busyAction !== null}
+                onClick={() => void runAction('edit')}
+                className="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:border-[#2563eb] disabled:opacity-40"
               >
                 Save Edits
               </button>
               <button
                 type="button"
-                disabled={!active.content}
-                onClick={() => runAction('approve')}
+                disabled={!active.content || busyAction !== null}
+                onClick={() => void runAction('approve')}
                 className="inline-flex items-center gap-1.5 rounded-full bg-[#2563eb] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-40"
               >
                 <Check className="h-3.5 w-3.5" /> Approve for Schedule
               </button>
               <button
                 type="button"
-                disabled={!active.content}
-                onClick={() => runAction('publish_now')}
-                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                disabled={!active.content || busyAction !== null}
+                onClick={() => void runAction('publish_now')}
+                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-40"
               >
                 <Send className="h-3.5 w-3.5" /> Publish Now
               </button>
               <button
                 type="button"
-                onClick={() => runAction('skip')}
+                disabled={busyAction !== null}
+                onClick={() => void runAction('skip')}
                 className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-500 hover:text-rose-600"
               >
                 <SkipForward className="h-3.5 w-3.5" /> Skip
@@ -247,6 +565,20 @@ export default function QueuePage() {
           </div>
         </div>
       )}
+
+      <PostComposerModal
+        open={composerOpen}
+        initialTab="CUSTOM"
+        onClose={() => setComposerOpen(false)}
+        onSuccess={({ jobId, reviewMode }) => {
+          setMessage(
+            reviewMode === 'AUTO'
+              ? 'Custom post queued for generation & auto-publish!'
+              : 'Custom draft queued! Auto-refreshing...',
+          );
+          void loadJobs(false, jobId);
+        }}
+      />
     </AppShell>
   );
 }

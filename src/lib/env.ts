@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 const envSchema = z.object({
-  L_PUBLIC_APP_URL: z.string().url().default('http://localhost:3000'),
+  NEXT_PUBLIC_APP_URL: z.string().url().default('http://localhost:3000'),
   DATABASE_URL: z.string().min(1),
   LINKEDIN_CLIENT_ID: z.string().min(1).optional(),
   LINKEDIN_CLIENT_SECRET: z.string().min(1).optional(),
@@ -24,7 +24,16 @@ export function isDryRun(): boolean {
 }
 
 export function getAppUrl(): string {
-  return (process.env.L_PUBLIC_APP_URL ?? process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000').replace(/\/$/, '');
+  return (process.env.NEXT_PUBLIC_APP_URL ?? process.env.AUTH_URL ?? 'http://localhost:3000').replace(/\/$/, '');
+}
+
+export function isLocalAppUrl(): boolean {
+  try {
+    const host = new URL(getAppUrl()).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  } catch {
+    return true;
+  }
 }
 
 export function validateRuntimeEnv() {

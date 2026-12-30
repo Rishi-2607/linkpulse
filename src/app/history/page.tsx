@@ -10,11 +10,14 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
+import { POST_FORMAT_META, type PostFormat } from '@/lib/post-formats';
 
 interface HistoryItem {
   id: string;
   status: string;
   isDryRun: boolean;
+  topicKind?: 'TRENDING' | 'CUSTOM';
+  postFormatUsed?: PostFormat | null;
   cardHeadline: string | null;
   content: string | null;
   altText: string | null;
@@ -224,10 +227,26 @@ export default function HistoryPage() {
                       </span>
                     </div>
 
-                    <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
                       <span>
                         {new Date(item.publishedAt ?? item.scheduledForUtc).toLocaleString()}
                       </span>
+                      {item.topicKind && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            item.topicKind === 'CUSTOM'
+                              ? 'bg-violet-50 text-violet-700'
+                              : 'bg-sky-50 text-sky-700'
+                          }`}
+                        >
+                          {item.topicKind === 'CUSTOM' ? 'Custom' : 'Trending'}
+                        </span>
+                      )}
+                      {item.postFormatUsed && (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                          {POST_FORMAT_META[item.postFormatUsed]?.shortLabel}
+                        </span>
+                      )}
                       <span>Mode: {item.publishModeSnapshot}</span>
                       {item.aiProviderUsed && <span>AI: {item.aiProviderUsed}</span>}
                       {item.imageModeUsed && <span>Visual: {item.imageModeUsed}</span>}

@@ -6,12 +6,18 @@ import { getAuthenticatedUserId } from '@/lib/auth-session';
 import { deterministicJitterSeconds } from '@/lib/crypto';
 import { computeNextRunAtUtc } from '@/lib/scheduler';
 
+import { ALL_POST_FORMATS, IMAGE_MODES } from '@/lib/post-formats';
+
 const createSchema = z.object({
   label: z.string().min(2).max(80).default('Tech Trend Post'),
   daysOfWeek: z.array(z.number().int().min(1).max(7)).min(1).max(7),
   localTime: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/),
   timezone: z.string().min(2).max(80),
   leadTimeMinutes: z.number().int().min(15).max(360).default(60),
+  nicheFilterOverride: z.array(z.string().min(2).max(32)).max(8).nullable().optional(),
+  postFormatOverride: z.enum(ALL_POST_FORMATS).nullable().optional(),
+  imageModeOverride: z.enum(IMAGE_MODES).nullable().optional(),
+  approvalModeOverride: z.enum(['MANUAL', 'AUTO']).nullable().optional(),
   enabled: z.boolean().default(true),
 });
 
@@ -72,6 +78,10 @@ export async function POST(request: Request) {
       timezone: parsed.data.timezone,
       leadTimeMinutes: parsed.data.leadTimeMinutes,
       jitterSeconds,
+      nicheFilterOverride: parsed.data.nicheFilterOverride ?? null,
+      postFormatOverride: parsed.data.postFormatOverride ?? null,
+      imageModeOverride: parsed.data.imageModeOverride ?? null,
+      approvalModeOverride: parsed.data.approvalModeOverride ?? null,
       enabled: parsed.data.enabled,
       nextRunAtUtc,
     })
@@ -120,6 +130,22 @@ export async function PATCH(request: Request) {
       localTime,
       timezone,
       leadTimeMinutes: parsed.data.leadTimeMinutes ?? existing.leadTimeMinutes,
+      nicheFilterOverride:
+        parsed.data.nicheFilterOverride !== undefined
+          ? parsed.data.nicheFilterOverride
+          : existing.nicheFilterOverride,
+      postFormatOverride:
+        parsed.data.postFormatOverride !== undefined
+          ? parsed.data.postFormatOverride
+          : existing.postFormatOverride,
+      imageModeOverride:
+        parsed.data.imageModeOverride !== undefined
+          ? parsed.data.imageModeOverride
+          : existing.imageModeOverride,
+      approvalModeOverride:
+        parsed.data.approvalModeOverride !== undefined
+          ? parsed.data.approvalModeOverride
+          : existing.approvalModeOverride,
       enabled: parsed.data.enabled ?? existing.enabled,
       nextRunAtUtc,
       updatedAt: new Date(),

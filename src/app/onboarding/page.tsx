@@ -4,8 +4,10 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { CheckCircle2, ArrowRight, ArrowLeft } from 'lucide-react';
+import { POST_FORMAT_LIST, type ImageMode, type PostFormat } from '@/lib/post-formats';
+import { ALL_NICHE_IDS } from '@/lib/trends/categories';
 
-const ALL_NICHES = ['nextjs', 'react', 'ai-ml', 'web-dev', 'backend', 'devops', 'open-source', 'security'];
+const ALL_NICHES = ALL_NICHE_IDS;
 const DAYS = [
   { id: 1, label: 'Mon' },
   { id: 2, label: 'Tue' },
@@ -22,7 +24,8 @@ export default function OnboardingPage() {
   const [tone, setTone] = useState('insightful builder');
   const [handle, setHandle] = useState('@yourhandle');
   const [accent, setAccent] = useState('#38BDF8');
-  const [imageMode, setImageMode] = useState<'CARD' | 'HYBRID' | 'TEXT_ONLY'>('CARD');
+  const [imageMode, setImageMode] = useState<ImageMode>('AI_IMAGE');
+  const [defaultPostFormat, setDefaultPostFormat] = useState<PostFormat>('RANDOM');
   const [approvalMode, setApprovalMode] = useState<'MANUAL' | 'AUTO'>('MANUAL');
   const [daysOfWeek, setDaysOfWeek] = useState<number[]>([1, 3, 5]);
   const [localTime, setLocalTime] = useState('09:30');
@@ -44,12 +47,13 @@ export default function OnboardingPage() {
 
     fetch('/api/preferences')
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { preferences?: { niches?: string[]; tone?: string; imageMode?: 'CARD' | 'HYBRID' | 'TEXT_ONLY'; approvalMode?: 'MANUAL' | 'AUTO'; brandTheme?: { handle?: string; accent?: string } } } | null) => {
+      .then((d: { preferences?: { niches?: string[]; tone?: string; imageMode?: ImageMode; defaultPostFormat?: PostFormat; approvalMode?: 'MANUAL' | 'AUTO'; brandTheme?: { handle?: string; accent?: string } } } | null) => {
         const p = d?.preferences;
         if (!p) return;
         if (p.niches?.length) setNiches(p.niches);
         if (p.tone) setTone(p.tone);
         if (p.imageMode) setImageMode(p.imageMode);
+        if (p.defaultPostFormat) setDefaultPostFormat(p.defaultPostFormat);
         if (p.approvalMode) setApprovalMode(p.approvalMode);
         if (p.brandTheme?.handle) setHandle(p.brandTheme.handle);
         if (p.brandTheme?.accent) setAccent(p.brandTheme.accent);
@@ -71,6 +75,7 @@ export default function OnboardingPage() {
           niches,
           tone,
           imageMode,
+          defaultPostFormat,
           approvalMode,
           brandTheme: {
             background: '#0F172A',
@@ -198,21 +203,50 @@ export default function OnboardingPage() {
           {step === 3 && (
             <div className="space-y-5">
               <h2 className="text-lg font-bold text-slate-900">3. Visual Style & Card Brand</h2>
-              <div className="grid grid-cols-3 gap-2">
-                {(['CARD', 'HYBRID', 'TEXT_ONLY'] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setImageMode(m)}
-                    className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition ${
-                      imageMode === m
-                        ? 'border-[#2563eb] bg-[#eff6ff] text-[#2563eb]'
-                        : 'border-slate-200 bg-white text-slate-600'
-                    }`}
-                  >
-                    {m === 'CARD' ? 'Satori Card' : m === 'HYBRID' ? 'FLUX + Card' : 'Text Only'}
-                  </button>
-                ))}
+              <div>
+                <label className="text-xs font-semibold text-slate-700">Default Post Format</label>
+                <div className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {POST_FORMAT_LIST.map((fmt) => (
+                    <button
+                      key={fmt.key}
+                      type="button"
+                      onClick={() => setDefaultPostFormat(fmt.key)}
+                      className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                        defaultPostFormat === fmt.key
+                          ? 'border-[#2563eb] bg-[#eff6ff] text-[#2563eb]'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      <span className="block font-bold">{fmt.label}</span>
+                      <span className="block text-[10px] text-slate-500">{fmt.targetLength}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-700">Visual Style</label>
+                <div className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {(['HYBRID', 'AI_IMAGE', 'CARD', 'TEXT_ONLY'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setImageMode(m)}
+                      className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition ${
+                        imageMode === m
+                          ? 'border-[#2563eb] bg-[#eff6ff] text-[#2563eb]'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      {m === 'HYBRID'
+                        ? 'AI + Card'
+                        : m === 'AI_IMAGE'
+                          ? 'AI Visual'
+                          : m === 'CARD'
+                            ? 'Branded Card'
+                            : 'Text Only'}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>

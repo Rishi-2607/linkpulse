@@ -27,6 +27,14 @@ vi.mock('@/lib/ai/card', () => ({
   renderBrandCardPng: vi.fn(async () => new Uint8Array([137, 80, 78, 71])),
 }));
 
+vi.mock('@/lib/media', () => ({
+  loadPostMediaBytes: vi.fn(async () => ({
+    bytes: new Uint8Array([255, 216, 255, 224]),
+    contentType: 'image/jpeg',
+    kind: 'CUSTOM_UPLOAD',
+  })),
+}));
+
 vi.mock('@/lib/email', () => ({
   sendPublishAlertEmail: vi.fn(async () => undefined),
 }));
@@ -147,5 +155,57 @@ describe('post-publish worker invariants', () => {
     expect(res.status).toBe(200);
     expect(body.status).toBe('AMBIGUOUS_TIMEOUT');
     expect(mockState.updates.some((u) => u.status === 'AMBIGUOUS_TIMEOUT')).toBe(true);
+  });
+
+  it('publishes zero image bytes when imageModeUsed is TEXT_ONLY', async () => {
+    mockState.claimResult = [
+      {
+        id: JOB_ID,
+        userId: USER_ID,
+        content: 'Pure text LinkedIn insight.',
+        cardHeadline: 'Ignored headline',
+        imageModeUsed: 'TEXT_ONLY',
+        mediaId: null,
+        nicheTagsSnapshot: ['nextjs'],
+        sourceNamesSnapshot: ['Custom Topic'],
+        attempts: 0,
+      },
+    ];
+    publishLinkedInPostMock.mockResolvedValueOnce({ postUrn: 'urn:li:share:1', dryRun: false });
+
+    const res = await POST(makeRequest());
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.renderedCardBytes).toBe(0);
+    expect(publishLinkedInPostMock).toHaveBeenCalledWith(
+      expect.objectContaining({ imageBytes: undefined }),
+    );
+  });
+
+  it('uploads stored custom media bytes when mediaId is attached', async () => {
+    mockState.claimResult = [
+      {
+        id: JOB_ID,
+        userId: USER_ID,
+        content: 'I built LinkPulse!',
+        cardHeadline: 'I built LinkPulse',
+        imageModeUsed: 'CUSTOM_UPLOAD',
+        mediaId: '55555555-5555-4555-8555-555555555555',
+        nicheTagsSnapshot: ['open-source'],
+        sourceNamesSnapshot: ['Custom Topic'],
+        attempts: 0,
+      },
+    ];
+    publishLinkedInPostMock.mockResolvedValueOnce({ postUrn: 'urn:li:share:2', dryRun: false });
+
+    const res = await POST(makeRequest());
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.renderedCardBytes).toBe(4);
+    expect(publishLinkedInPostMock).toHaveBeenCalledWith(
+      expect.objectContaining({ imageContentType: 'image/jpeg' }),
+    );
   });
 });

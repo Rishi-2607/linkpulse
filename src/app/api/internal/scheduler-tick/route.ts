@@ -44,6 +44,11 @@ export async function POST(request: Request) {
         idempotencyKey,
         scheduledForUtc,
         status: 'SCHEDULED',
+        topicKind: 'TRENDING',
+        nicheTagsSnapshot: sched.nicheFilterOverride ?? [],
+        postFormatRequested: sched.postFormatOverride ?? 'RANDOM',
+        requestedImageMode: sched.imageModeOverride ?? null,
+        approvalModeOverride: sched.approvalModeOverride ?? null,
       })
       .onConflictDoNothing()
       .returning({ id: postJobs.id });

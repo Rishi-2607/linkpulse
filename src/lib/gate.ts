@@ -10,8 +10,10 @@ export interface PublishGateInput {
   schemaValid: boolean;
   /** Model self-reported flag (treated conservatively — true always fails gate) */
   containsUnverifiedClaim: boolean;
-  /** Canonical URL of the real fetched HN/GitHub item */
-  sourceUrl: string;
+  /** Topic origin: TRENDING news requires canonical sourceUrl; CUSTOM allows optional URL */
+  topicKind?: 'TRENDING' | 'CUSTOM';
+  /** Canonical URL of the real fetched HN/GitHub item (or optional custom URL) */
+  sourceUrl?: string | null;
   /** Niche tags inferred for the selected topic */
   topicNiches: string[];
   /** Niches configured by the user */
@@ -20,7 +22,7 @@ export interface PublishGateInput {
   isRepeatTopic: boolean;
   /** Count of posts already PUBLISHED / APPROVED / PUBLISHING for this user today */
   postsTodayCount: number;
-  /** Maximum allowed posts per day (Lean v1 default: 1) */
+  /** Maximum allowed posts per day */
   dailyPostCap?: number;
   /** Phrases banned for cliché / AI-slop quality */
   bannedPhrases: string[];
@@ -49,6 +51,7 @@ export function evaluatePublishGate(input: PublishGateInput): PublishGateResult 
   const reasons: string[] = [];
   const cap = Math.max(1, input.dailyPostCap ?? 1);
   const text = input.content.trim();
+  const isCustom = input.topicKind === 'CUSTOM';
 
   // 1. Schema validity & plain-text check
   if (!input.schemaValid) {
@@ -84,32 +87,39 @@ export function evaluatePublishGate(input: PublishGateInput): PublishGateResult 
     reasons.push(`Too many emojis (${emojiMatches.length}; max ${MAX_EMOJIS}).`);
   }
 
-  // 4. Source grounding — must reference the real fetched URL and NO invented foreign URLs
-  const expectedCanonical = canonicalizeUrl(input.sourceUrl);
+  // 4. Source grounding — TRENDING always requires canonical source URL;
+  //    CUSTOM allows optional URL, but still blocks any unverified foreign URLs.
+  const expectedCanonical = input.sourceUrl ? canonicalizeUrl(input.sourceUrl) : '';
   const foundUrls = (text.match(URL_REGEX) ?? []).map((u) => canonicalizeUrl(u));
-  if (!expectedCanonical || !foundUrls.includes(expectedCanonical)) {
-    reasons.push('Missing required canonical source URL for grounding.');
+
+  if (!isCustom) {
+    if (!expectedCanonical || !foundUrls.includes(expectedCanonical)) {
+      reasons.push('Missing required canonical source URL for grounding.');
+    }
   }
-  const foreignUrls = foundUrls.filter((u) => u !== expectedCanonical);
+
+  const foreignUrls = foundUrls.filter((u) => (expectedCanonical ? u !== expectedCanonical : true));
   if (foreignUrls.length > 0) {
     reasons.push(`Contains unverified external URL(s): ${foreignUrls.slice(0, 3).join(', ')}.`);
   }
 
-  // 5. Topic niche match & 30-day deduplication
-  const normalizedUserNiches = new Set(input.userNiches.map((n) => n.toLowerCase().trim()));
-  const matchedNiche = input.topicNiches.some((t) =>
-    normalizedUserNiches.has(t.toLowerCase().trim()),
-  );
-  if (!matchedNiche) {
-    reasons.push(
-      `Topic niches (${input.topicNiches.join(', ')}) do not match user niches (${input.userNiches.join(', ')}).`,
+  // 5. Topic niche match & 30-day deduplication (explicit custom topics skip forced niche mismatch & repeat block)
+  if (!isCustom) {
+    const normalizedUserNiches = new Set(input.userNiches.map((n) => n.toLowerCase().trim()));
+    const matchedNiche = input.topicNiches.some((t) =>
+      normalizedUserNiches.has(t.toLowerCase().trim()),
     );
-  }
-  if (input.isRepeatTopic) {
-    reasons.push('Duplicate topic already used within the last 30 days.');
+    if (!matchedNiche) {
+      reasons.push(
+        `Topic niches (${input.topicNiches.join(', ')}) do not match user niches (${input.userNiches.join(', ')}).`,
+      );
+    }
+    if (input.isRepeatTopic) {
+      reasons.push('Duplicate topic already used within the last 30 days.');
+    }
   }
 
-  // 6. Rate cap (max 1 post/day in Lean v1)
+  // 6. Rate cap
   if (input.postsTodayCount >= cap) {
     reasons.push(`Daily post cap reached (${input.postsTodayCount}/${cap}).`);
   }

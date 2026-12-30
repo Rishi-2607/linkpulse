@@ -29,6 +29,10 @@ export async function GET(
     return NextResponse.json({ error: 'Card snapshot not found.' }, { status: 404 });
   }
 
+  if (job.imageModeUsed === 'TEXT_ONLY') {
+    return NextResponse.json({ error: 'Post is configured as text-only.' }, { status: 404 });
+  }
+
   let theme = job.brandThemeSnapshot;
   if (!theme) {
     const [prefs] = await db

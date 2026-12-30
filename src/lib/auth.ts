@@ -1,23 +1,20 @@
 import NextAuth from 'next-auth';
-import GitHub from 'next-auth/providers/github';
-import Google from 'next-auth/providers/google';
+import LinkedIn from 'next-auth/providers/linkedin';
 import { eq } from 'drizzle-orm';
-import { getDb, userPreferences, users } from '@/db';
+import { getDb, linkedinConnections, userPreferences, users } from '@/db';
+import { encryptSecret } from '@/lib/crypto';
 
 const providers = [];
-if (process.env.AUTH_GITHUB_ID && process.env.AUTH_GITHUB_SECRET) {
+if (process.env.LINKEDIN_CLIENT_ID && process.env.LINKEDIN_CLIENT_SECRET) {
   providers.push(
-    GitHub({
-      clientId: process.env.AUTH_GITHUB_ID,
-      clientSecret: process.env.AUTH_GITHUB_SECRET,
-    }),
-  );
-}
-if (process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET) {
-  providers.push(
-    Google({
-      clientId: process.env.AUTH_GOOGLE_ID,
-      clientSecret: process.env.AUTH_GOOGLE_SECRET,
+    LinkedIn({
+      clientId: process.env.LINKEDIN_CLIENT_ID,
+      clientSecret: process.env.LINKEDIN_CLIENT_SECRET,
+      authorization: {
+        params: {
+          scope: 'openid profile email w_member_social',
+        },
+      },
     }),
   );
 }
@@ -29,7 +26,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     signIn: '/login',
   },
   callbacks: {
-    async signIn({ user }) {
+    async signIn({ user, account }) {
       if (!user.email) return false;
       try {
         const db = getDb();
@@ -55,13 +52,57 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           userId = created?.id;
         }
 
-        if (userId) {
+        if (!userId) return false;
+
+        await db
+          .insert(userPreferences)
+          .values({ userId })
+          .onConflictDoNothing();
+
+        // Store the same LinkedIn OAuth token for auto/manual publishing
+        if (account?.provider === 'linkedin' && account.access_token && account.providerAccountId) {
+          const encrypted = encryptSecret(account.access_token);
+          const expiresAt = account.expires_at
+            ? new Date(account.expires_at * 1000)
+            : new Date(Date.now() + 60 * 24 * 60 * 60 * 1000);
+          const scopes = account.scope
+            ? account.scope.split(/[,\s]+/).filter(Boolean)
+            : ['openid', 'profile', 'email', 'w_member_social'];
+
           await db
-            .insert(userPreferences)
-            .values({ userId })
-            .onConflictDoNothing();
+            .insert(linkedinConnections)
+            .values({
+              userId,
+              memberUrn: `urn:li:person:${account.providerAccountId}`,
+              displayName: user.name ?? 'LinkedIn Member',
+              avatarUrl: user.image ?? null,
+              encryptedAccessToken: encrypted.ciphertext,
+              encryptionKeyVersion: encrypted.keyVersion,
+              scopes,
+              expiresAt,
+              status: 'ACTIVE',
+              lastWarnedStage: null,
+              lastError: null,
+            })
+            .onConflictDoUpdate({
+              target: linkedinConnections.userId,
+              set: {
+                memberUrn: `urn:li:person:${account.providerAccountId}`,
+                displayName: user.name ?? 'LinkedIn Member',
+                avatarUrl: user.image ?? null,
+                encryptedAccessToken: encrypted.ciphertext,
+                encryptionKeyVersion: encrypted.keyVersion,
+                scopes,
+                expiresAt,
+                status: 'ACTIVE',
+                lastWarnedStage: null,
+                lastError: null,
+                updatedAt: new Date(),
+              },
+            });
         }
-        return Boolean(userId);
+
+        return true;
       } catch (err) {
         console.error('Auth signIn DB upsert failed:', err);
         return false;

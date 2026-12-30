@@ -3,8 +3,7 @@ import { ShieldCheck, Sparkles } from 'lucide-react';
 import { signIn } from '@/lib/auth';
 
 export default function LoginPage() {
-  const hasGithub = Boolean(process.env.AUTH_GITHUB_ID && process.env.AUTH_GITHUB_SECRET);
-  const hasGoogle = Boolean(process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET);
+  const hasLinkedIn = Boolean(process.env.LINKEDIN_CLIENT_ID && process.env.LINKEDIN_CLIENT_SECRET);
 
   return (
     <main className="hero-sky-bg flex min-h-screen items-center justify-center px-4 py-16">
@@ -17,52 +16,36 @@ export default function LoginPage() {
         </Link>
 
         <h1 className="mt-6 text-2xl font-bold tracking-tight text-slate-900">
-          Sign in to your workspace
+          Sign in with LinkedIn
         </h1>
         <p className="mt-2 text-sm text-slate-600">
-          App login stays separate from LinkedIn&apos;s 60-day token so you never get locked out of your posted history or drafts.
+          One LinkedIn sign-in handles both workspace access and auto/manual publishing. Re-sign in every 60 days to refresh your token.
         </p>
 
         <div className="mt-6 space-y-3">
-          {hasGithub && (
+          {hasLinkedIn && (
             <form
               action={async () => {
                 'use server';
-                await signIn('github', { redirectTo: '/dashboard' });
+                await signIn('linkedin', { redirectTo: '/dashboard' });
               }}
             >
               <button
                 type="submit"
-                className="w-full rounded-full bg-slate-900 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800"
+                className="w-full rounded-full bg-[#0A66C2] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#004182]"
               >
-                Continue with GitHub
+                Continue with LinkedIn
               </button>
             </form>
           )}
 
-          {hasGoogle && (
-            <form
-              action={async () => {
-                'use server';
-                await signIn('google', { redirectTo: '/dashboard' });
-              }}
-            >
-              <button
-                type="submit"
-                className="w-full rounded-full border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-800 transition hover:border-[#2563eb] hover:text-[#2563eb]"
-              >
-                Continue with Google
-              </button>
-            </form>
-          )}
-
-          {!hasGithub && !hasGoogle && (
+          {!hasLinkedIn && (
             <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-              <p className="font-semibold">OAuth providers not configured yet</p>
+              <p className="font-semibold">LinkedIn OAuth not configured yet</p>
               <p className="mt-1">
-                Add <code className="font-mono">AUTH_GITHUB_ID</code> /{' '}
-                <code className="font-mono">AUTH_GITHUB_SECRET</code> (or Google OAuth keys) in{' '}
-                <code className="font-mono">.env.local</code> to enable sign-in.
+                Add <code className="font-mono">LINKEDIN_CLIENT_ID</code> /{' '}
+                <code className="font-mono">LINKEDIN_CLIENT_SECRET</code> in{' '}
+                <code className="font-mono">.env</code> to enable sign-in.
               </p>
               <Link href="/dashboard" className="mt-3 inline-block font-semibold text-[#2563eb] hover:underline">
                 Preview Dashboard →

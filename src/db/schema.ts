@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   pgTable,
   pgEnum,
@@ -130,13 +131,9 @@ export const userPreferences = pgTable(
     customInstructions: text('custom_instructions').default('').notNull(),
     bannedPhrases: text('banned_phrases')
       .array()
-      .default([
-        'in today\'s fast-paced world',
-        'let\'s delve in',
-        'game-changer',
-        'unlock the power of',
-        'revolutionize',
-      ])
+      .default(
+        sql`ARRAY['in today''s fast-paced world', 'let''s delve in', 'game-changer', 'unlock the power of', 'revolutionize']::text[]`,
+      )
       .notNull(),
     brandTheme: jsonb('brand_theme')
       .$type<BrandTheme>()

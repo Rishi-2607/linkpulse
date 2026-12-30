@@ -14,7 +14,5 @@ export async function getAuthenticatedUserId(): Promise<string | null> {
 }
 
 export function isAuthConfigured(): boolean {
-  const hasGithub = Boolean(process.env.AUTH_GITHUB_ID && process.env.AUTH_GITHUB_SECRET);
-  const hasGoogle = Boolean(process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET);
-  return hasGithub || hasGoogle;
+  return Boolean(process.env.LINKEDIN_CLIENT_ID && process.env.LINKEDIN_CLIENT_SECRET);
 }

@@ -4,9 +4,12 @@ out/
 dist/
 coverage/
 .env
-.env.local
-.env*.local
+.env.*
+!.env.example
+*.pem
+*.key
 *.log
 .DS_Store
 .vercel/
 *.tsbuildinfo
+next-env.d.ts

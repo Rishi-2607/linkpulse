@@ -8,7 +8,7 @@ function getResendClient(): Resend | null {
 }
 
 function getFrom(): string {
-  return process.env.EMAIL_FROM ?? 'LinkPulse <noreply@example.com>';
+  return process.env.EMAIL_FROM ?? process.env.RESEND_FROM_EMAIL ?? 'LinkPulse <noreply@example.com>';
 }
 
 export async function sendApprovalEmail(params: {

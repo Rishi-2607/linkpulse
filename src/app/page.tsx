@@ -178,7 +178,7 @@ export default function HomePage() {
               <p className="text-sm font-semibold text-[#2563eb]">Hosted Free Beta</p>
               <p className="mt-2 text-4xl font-extrabold text-slate-900">$0</p>
               <p className="mt-2 text-sm text-slate-600">
-                Sign in with GitHub or Google, connect LinkedIn, and bring your own free AI key when you scale.
+                Sign in with LinkedIn once — powers both your workspace and auto/manual publishing.
               </p>
               <ul className="mt-6 space-y-3 text-sm text-slate-700">
                 {['No credit card required', 'Manual Approval & Auto-Publish modes', 'Complete Posted History & CSV export', '60-day LinkedIn token watchdog'].map((item) => (

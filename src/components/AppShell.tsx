@@ -146,7 +146,10 @@ export default function AppShell({
               {liStatus?.connected && (
                 <button
                   type="button"
-                  onClick={() => void signOut({ callbackUrl: '/login' })}
+                  onClick={async () => {
+                    await fetch('/api/access-gate', { method: 'DELETE' }).catch(() => {});
+                    void signOut({ callbackUrl: '/login' });
+                  }}
                   className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-rose-600"
                 >
                   <LogOut className="h-3 w-3" /> Sign out

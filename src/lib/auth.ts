@@ -1,8 +1,14 @@
 import NextAuth from 'next-auth';
 import LinkedIn from 'next-auth/providers/linkedin';
 import { eq } from 'drizzle-orm';
+import { cookies } from 'next/headers';
 import { getDb, linkedinConnections, userPreferences, users } from '@/db';
 import { encryptSecret } from '@/lib/crypto';
+import {
+  ACCESS_GATE_COOKIE,
+  isAccessGateEnabled,
+  verifyAccessGateToken,
+} from '@/lib/access-gate';
 
 const providers = [];
 if (process.env.LINKEDIN_CLIENT_ID && process.env.LINKEDIN_CLIENT_SECRET) {
@@ -28,6 +34,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   callbacks: {
     async signIn({ user, account }) {
       if (!user.email) return false;
+      if (isAccessGateEnabled()) {
+        const store = await cookies();
+        const unlocked = await verifyAccessGateToken(store.get(ACCESS_GATE_COOKIE)?.value);
+        if (!unlocked) return false;
+      }
       try {
         const db = getDb();
         const email = user.email.toLowerCase();

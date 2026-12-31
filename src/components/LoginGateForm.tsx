@@ -1,11 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { signIn } from 'next-auth/react';
 import { Loader2, Lock } from 'lucide-react';
 
 export default function LoginGateForm({ nextPath }: { nextPath: string }) {
-  const router = useRouter();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -16,18 +15,31 @@ export default function LoginGateForm({ nextPath }: { nextPath: string }) {
     setError(null);
     setSubmitting(true);
     try {
-      const res = await fetch('/api/access-gate', {
+      // 1. Set the signed HTTP-only access-gate cookie (checked by middleware)
+      const gateRes = await fetch('/api/access-gate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        setError(data.error ?? 'Invalid username or password.');
+      const gateData = (await gateRes.json().catch(() => ({}))) as { error?: string };
+      if (!gateRes.ok) {
+        setError(gateData.error ?? 'Invalid username or password.');
         return;
       }
-      // Refresh server component so /login either reveals LinkedIn sign-in or redirects to nextPath
-      router.refresh();
+
+      // 2. Immediately create the NextAuth session so user lands straight in /dashboard
+      const authRes = await signIn('credentials', {
+        username,
+        password,
+        redirect: false,
+      });
+
+      if (!authRes || authRes.error) {
+        setError('Credentials verified, but session creation failed. Please try again.');
+        return;
+      }
+
+      window.location.assign(nextPath || '/dashboard');
     } catch {
       setError('Could not verify credentials. Please try again.');
     } finally {
@@ -89,7 +101,7 @@ export default function LoginGateForm({ nextPath }: { nextPath: string }) {
         className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#2563eb] px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#1d4ed8] disabled:opacity-50"
       >
         {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Lock className="h-4 w-4" />}
-        {submitting ? 'Verifying...' : 'Sign In'}
+        {submitting ? 'Signing in...' : 'Sign In'}
       </button>
     </form>
   );

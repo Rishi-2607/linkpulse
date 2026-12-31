@@ -20,10 +20,11 @@ function sanitizeNextPath(raw?: string): string {
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string }>;
+  searchParams: Promise<{ next?: string; linkedin?: string }>;
 }) {
   const params = await searchParams;
   const nextPath = sanitizeNextPath(params.next);
+  const wantLinkedInConnect = params.linkedin === '1';
   const gateEnabled = isAccessGateEnabled();
 
   let unlocked = true;
@@ -33,8 +34,8 @@ export default async function LoginPage({
     unlocked = await verifyAccessGateToken(token);
   }
 
-  // If already unlocked AND signed into LinkedIn, go straight to the workspace
-  if (unlocked) {
+  // If already unlocked and signed in (and not explicitly opening LinkedIn connect), go straight to workspace
+  if (unlocked && !wantLinkedInConnect) {
     const session = await auth();
     if (session?.user?.id) {
       redirect(nextPath);
@@ -42,6 +43,7 @@ export default async function LoginPage({
   }
 
   const hasLinkedIn = Boolean(process.env.LINKEDIN_CLIENT_ID && process.env.LINKEDIN_CLIENT_SECRET);
+  const showCredentialsForm = gateEnabled && !unlocked;
 
   return (
     <main className="hero-sky-bg flex min-h-screen items-center justify-center px-4 py-16">
@@ -55,13 +57,13 @@ export default async function LoginPage({
           LinkPulse
         </Link>
 
-        {!unlocked ? (
+        {showCredentialsForm ? (
           <>
             <h1 className="mt-6 text-2xl font-bold tracking-tight text-slate-900">
               Sign in to LinkPulse
             </h1>
             <p className="mt-2 text-sm text-slate-600">
-              Access is currently restricted. Enter your workspace credentials to continue.
+              Enter your workspace username and password to go straight to your dashboard.
             </p>
 
             <LoginGateForm nextPath={nextPath} />
@@ -69,17 +71,17 @@ export default async function LoginPage({
             <div className="mt-6 flex items-start gap-2 rounded-xl bg-sky-50 p-3.5 text-xs text-slate-600">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#2563eb]" />
               <p>
-                Protected with an HMAC-signed HTTP-only session cookie. Only authorized users can access LinkPulse.
+                Access is restricted to authorized credentials. You can connect or refresh LinkedIn anytime from Settings.
               </p>
             </div>
           </>
         ) : (
           <>
             <h1 className="mt-6 text-2xl font-bold tracking-tight text-slate-900">
-              Sign in with LinkedIn
+              Connect LinkedIn
             </h1>
             <p className="mt-2 text-sm text-slate-600">
-              Credentials verified. Continue with LinkedIn to access your workspace and enable auto/manual publishing.
+              Authorize LinkedIn to enable auto/manual publishing directly from LinkPulse.
             </p>
 
             <div className="mt-6 space-y-3">
@@ -87,7 +89,7 @@ export default async function LoginPage({
                 <form
                   action={async () => {
                     'use server';
-                    await signIn('linkedin', { redirectTo: nextPath });
+                    await signIn('linkedin', { redirectTo: nextPath || '/settings' });
                   }}
                 >
                   <button
@@ -108,6 +110,15 @@ export default async function LoginPage({
                     <code className="font-mono">.env.local</code> to enable LinkedIn publishing.
                   </p>
                 </div>
+              )}
+
+              {wantLinkedInConnect && (
+                <Link
+                  href="/settings"
+                  className="block text-center text-xs font-semibold text-slate-500 hover:text-[#2563eb]"
+                >
+                  ← Back to Settings
+                </Link>
               )}
             </div>
 

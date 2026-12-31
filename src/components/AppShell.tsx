@@ -115,7 +115,7 @@ export default function AppShell({
                 </p>
                 {!isHealthy && (
                   <Link
-                    href="/login"
+                    href="/login?linkedin=1&next=/settings"
                     className="mt-1.5 inline-block font-semibold text-amber-700 hover:underline"
                   >
                     Refresh LinkedIn Login →

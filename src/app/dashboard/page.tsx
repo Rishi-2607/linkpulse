@@ -103,7 +103,7 @@ export default async function DashboardPage() {
             </span>
           </div>
           <Link
-            href="/login"
+            href="/login?linkedin=1&next=/dashboard"
             className="rounded-full bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
           >
             Refresh LinkedIn Login

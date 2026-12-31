@@ -160,10 +160,10 @@ export default function OnboardingPage() {
                     Sign in once with LinkedIn to authorize both workspace access and publishing (<code className="font-mono">w_member_social</code>).
                   </p>
                   <Link
-                    href="/login"
+                    href="/login?linkedin=1&next=/onboarding"
                     className="inline-flex items-center gap-2 rounded-full bg-[#0A66C2] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#004182]"
                   >
-                    Sign in with LinkedIn <ArrowRight className="h-4 w-4" />
+                    Connect LinkedIn <ArrowRight className="h-4 w-4" />
                   </Link>
                 </>
               )}

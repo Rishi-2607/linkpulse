@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import ConfirmDialog from '@/components/ConfirmDialog';
+import { useToast } from '@/components/ToastProvider';
 import {
   Copy,
   Download,
@@ -60,12 +62,18 @@ function badgeClass(status: string, isDryRun: boolean): string {
 }
 
 export default function HistoryPage() {
+  const toast = useToast();
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [query, setQuery] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    type: 'delete' | 'resolve_published';
+    item: HistoryItem;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   async function loadHistory(activeFilter = statusFilter, search = query) {
     setLoading(true);
@@ -80,12 +88,14 @@ export default function HistoryPage() {
       }
       if (!res.ok) {
         setMsg('Failed to load posted history.');
+        toast.error('Failed to load posted history.');
         return;
       }
       const data = (await res.json()) as { items?: HistoryItem[] };
       setItems(data.items ?? []);
     } catch {
       setMsg('Failed to load posted history.');
+      toast.error('Network error loading posted history.');
     } finally {
       setLoading(false);
     }
@@ -96,30 +106,56 @@ export default function HistoryPage() {
   }, [statusFilter]);
 
   async function handleAction(id: string, action: 'repost' | 'resolve_published') {
-    const res = await fetch(`/api/jobs/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action }),
-    });
-    if (res.ok) {
-      setMsg(
-        action === 'repost'
-          ? 'Cloned into Approval Queue as a fresh editable draft!'
-          : 'Marked post as published.',
-      );
-      await loadHistory();
-    } else {
-      setMsg('Action failed—please try again.');
+    try {
+      const res = await fetch(`/api/jobs/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      if (res.ok) {
+        if (action === 'repost') {
+          toast.success('Cloned into Approval Queue', {
+            message: 'Ready to edit and re-publish.',
+            action: { label: 'Open Queue', href: '/queue' },
+          });
+        } else {
+          toast.success('Marked post as published.');
+        }
+        await loadHistory();
+      } else {
+        toast.error('Action failed — please try again.');
+      }
+    } catch {
+      toast.error('Network error — please try again.');
     }
   }
 
   async function handleDelete(id: string) {
-    const res = await fetch(`/api/jobs/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-      setMsg('Removed entry from history.');
-      await loadHistory();
-    } else {
-      setMsg('Could not delete entry.');
+    try {
+      const res = await fetch(`/api/jobs/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        toast.success('Removed entry from history.');
+        await loadHistory();
+      } else {
+        toast.error('Could not delete entry.');
+      }
+    } catch {
+      toast.error('Network error while deleting entry.');
+    }
+  }
+
+  async function confirmPendingAction() {
+    if (!pendingConfirm) return;
+    setConfirmBusy(true);
+    try {
+      if (pendingConfirm.type === 'delete') {
+        await handleDelete(pendingConfirm.item.id);
+      } else {
+        await handleAction(pendingConfirm.item.id, 'resolve_published');
+      }
+    } finally {
+      setConfirmBusy(false);
+      setPendingConfirm(null);
     }
   }
 
@@ -300,9 +336,13 @@ export default function HistoryPage() {
                       {item.content && (
                         <button
                           type="button"
-                          onClick={() => {
-                            void navigator.clipboard.writeText(item.content ?? '');
-                            setMsg('Copied post text to clipboard.');
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(item.content ?? '');
+                              toast.success('Copied post text to clipboard.');
+                            } catch {
+                              toast.error('Could not copy to clipboard.');
+                            }
                           }}
                           className="inline-flex items-center gap-1 rounded-full border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-[#2563eb]"
                         >
@@ -319,8 +359,8 @@ export default function HistoryPage() {
                       {item.status === 'AMBIGUOUS_TIMEOUT' && (
                         <button
                           type="button"
-                          onClick={() => void handleAction(item.id, 'resolve_published')}
-                          className="rounded-full bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white"
+                          onClick={() => setPendingConfirm({ type: 'resolve_published', item })}
+                          className="rounded-full bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-600"
                         >
                           Mark Published
                         </button>
@@ -328,7 +368,7 @@ export default function HistoryPage() {
                       <button
                         type="button"
                         aria-label="Delete from history"
-                        onClick={() => void handleDelete(item.id)}
+                        onClick={() => setPendingConfirm({ type: 'delete', item })}
                         className="ml-auto rounded-full border border-slate-200 p-1.5 text-slate-400 hover:text-rose-600"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -341,6 +381,25 @@ export default function HistoryPage() {
           })}
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        tone={pendingConfirm?.type === 'delete' ? 'danger' : 'warning'}
+        title={
+          pendingConfirm?.type === 'delete'
+            ? 'Delete entry from history?'
+            : 'Mark this post as published?'
+        }
+        description={
+          pendingConfirm?.type === 'delete'
+            ? `This will permanently remove "${pendingConfirm.item.cardHeadline ?? pendingConfirm.item.sourceTitleSnapshot ?? 'this post'}" from your Posted History archive.`
+            : 'Confirm that you verified this post is already live on your LinkedIn profile before marking it published.'
+        }
+        confirmLabel={pendingConfirm?.type === 'delete' ? 'Delete Entry' : 'Mark Published'}
+        busy={confirmBusy}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => confirmPendingAction()}
+      />
     </AppShell>
   );
 }

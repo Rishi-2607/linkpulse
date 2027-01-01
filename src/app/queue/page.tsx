@@ -1,8 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import PostComposerModal from '@/components/PostComposerModal';
+import ConfirmDialog from '@/components/ConfirmDialog';
+import PublishStatusModal, { type PublishModalPhase } from '@/components/PublishStatusModal';
+import { useToast } from '@/components/ToastProvider';
 import {
   Check,
   ImagePlus,
@@ -39,12 +42,42 @@ interface JobItem {
   sourceTitleSnapshot: string | null;
   sourceUrlSnapshot: string | null;
   scheduledForUtc: string;
+  publishedAt?: string | null;
+  isDryRun?: boolean;
+  permalink?: string | null;
   updatedAt?: string;
   qualityIssues: string[];
   lastError: string | null;
 }
 
+interface PublishModalState {
+  open: boolean;
+  jobId: string | null;
+  headline: string;
+  imageModeLabel: string | null;
+  characterCount: number;
+  phase: PublishModalPhase;
+  permalink: string | null;
+  publishedAt: string | null;
+  errorMessage: string | null;
+  slowNotice: boolean;
+}
+
+const INITIAL_PUBLISH_MODAL: PublishModalState = {
+  open: false,
+  jobId: null,
+  headline: '',
+  imageModeLabel: null,
+  characterCount: 0,
+  phase: 'confirm',
+  permalink: null,
+  publishedAt: null,
+  errorMessage: null,
+  slowNotice: false,
+};
+
 export default function QueuePage() {
+  const toast = useToast();
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editorText, setEditorText] = useState('');
@@ -58,8 +91,23 @@ export default function QueuePage() {
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
+  const [publishModal, setPublishModal] = useState<PublishModalState>(INITIAL_PUBLISH_MODAL);
+  const [confirmState, setConfirmState] = useState<'skip' | 'text_only' | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const publishPollRef = useRef<number | null>(null);
+  const bgPublishJobRef = useRef<{ id: string; headline: string } | null>(null);
+
+  function stopPublishPoll() {
+    if (publishPollRef.current !== null) {
+      window.clearInterval(publishPollRef.current);
+      publishPollRef.current = null;
+    }
+  }
+
+  useEffect(() => {
+    return () => stopPublishPoll();
+  }, []);
 
   function syncEditor(job: JobItem) {
     setEditorText(job.content ?? '');
@@ -70,7 +118,7 @@ export default function QueuePage() {
     setIsDirty(false);
   }
 
-  async function loadJobs(silent = false, forceSelectId?: string) {
+  const loadJobs = useCallback(async (silent = false, forceSelectId?: string) => {
     if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/jobs');
@@ -80,7 +128,10 @@ export default function QueuePage() {
         return;
       }
       if (!res.ok) {
-        setMessage('Failed to load jobs.');
+        if (!silent) {
+          setMessage('Failed to load jobs.');
+          toast.error('Failed to load approval queue.');
+        }
         return;
       }
       const data = (await res.json()) as { jobs?: JobItem[] };
@@ -97,32 +148,270 @@ export default function QueuePage() {
         }
       }
     } catch {
-      setMessage('Could not load jobs.');
+      if (!silent) {
+        setMessage('Could not load jobs.');
+        toast.error('Network error loading approval queue.');
+      }
     } finally {
       if (!silent) setLoading(false);
     }
-  }
+  }, [selectedId, isDirty, toast]);
 
   useEffect(() => {
     void loadJobs();
   }, []);
 
-  const hasInFlight = jobs.some((j) => j.status === 'SCHEDULED' || j.status === 'GENERATING');
+  const hasInFlight = jobs.some(
+    (j) => j.status === 'SCHEDULED' || j.status === 'GENERATING' || j.status === 'PUBLISHING',
+  );
   useEffect(() => {
     if (!hasInFlight) return;
     const timer = window.setInterval(() => {
       void loadJobs(true);
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [hasInFlight, selectedId, isDirty]);
+  }, [hasInFlight, loadJobs]);
 
   const active = jobs.find((j) => j.id === selectedId) ?? null;
+
+  function openPublishModal() {
+    if (!active) return;
+    setPublishModal({
+      open: true,
+      jobId: active.id,
+      headline: active.cardHeadline ?? active.sourceTitleSnapshot ?? 'LinkedIn post',
+      imageModeLabel: active.imageModeUsed ? active.imageModeUsed.replace('_', ' ') : 'CARD',
+      characterCount: (isDirty ? editorText : active.content ?? '').length,
+      phase: 'confirm',
+      permalink: null,
+      publishedAt: null,
+      errorMessage: null,
+      slowNotice: false,
+    });
+  }
+
+  function startPublishPolling(jobId: string, headline: string) {
+    stopPublishPoll();
+    const startedAt = Date.now();
+    let inFlightCheck = false;
+
+    const pollOnce = async () => {
+      if (inFlightCheck) return;
+      inFlightCheck = true;
+      try {
+        const res = await fetch(`/api/jobs/${jobId}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as { job?: JobItem };
+        const job = data.job;
+        if (!job) return;
+
+        const isBackground = bgPublishJobRef.current?.id === jobId;
+
+        if (job.status === 'PUBLISHED') {
+          stopPublishPoll();
+          bgPublishJobRef.current = null;
+          void loadJobs(true, jobId);
+
+          if (isBackground) {
+            if (job.isDryRun) {
+              toast.info('Dry-run publish complete', {
+                message: headline,
+                action: { label: 'View Posted History', href: '/history' },
+                durationMs: 7000,
+              });
+            } else {
+              toast.success('Post published successfully!', {
+                message: headline,
+                action: job.permalink
+                  ? { label: 'View on LinkedIn', href: job.permalink, external: true }
+                  : { label: 'View Posted History', href: '/history' },
+                durationMs: 9000,
+              });
+            }
+          } else {
+            setPublishModal((prev) => ({
+              ...prev,
+              open: true,
+              phase: job.isDryRun ? 'dry_run' : 'success',
+              permalink: job.permalink ?? null,
+              publishedAt: job.publishedAt ?? new Date().toISOString(),
+              errorMessage: null,
+              slowNotice: false,
+            }));
+          }
+          return;
+        }
+
+        if (job.status === 'PAUSED_AUTH_EXPIRED') {
+          stopPublishPoll();
+          bgPublishJobRef.current = null;
+          void loadJobs(true, jobId);
+          const errMsg = job.lastError ?? 'Your LinkedIn token expired or was revoked.';
+          if (isBackground) {
+            toast.warning('LinkedIn connection expired', {
+              message: errMsg,
+              action: { label: 'Reconnect LinkedIn', href: '/login?linkedin=1&next=/queue' },
+            });
+          } else {
+            setPublishModal((prev) => ({
+              ...prev,
+              open: true,
+              phase: 'auth_expired',
+              errorMessage: errMsg,
+              slowNotice: false,
+            }));
+          }
+          return;
+        }
+
+        if (job.status === 'AMBIGUOUS_TIMEOUT') {
+          stopPublishPoll();
+          bgPublishJobRef.current = null;
+          void loadJobs(true, jobId);
+          const errMsg =
+            job.lastError ??
+            'LinkedIn timed out after receiving the request. Check your profile before retrying.';
+          if (isBackground) {
+            toast.warning('Publish verification needed', {
+              message: errMsg,
+              action: { label: 'Check Posted History', href: '/history' },
+            });
+          } else {
+            setPublishModal((prev) => ({
+              ...prev,
+              open: true,
+              phase: 'ambiguous_timeout',
+              errorMessage: errMsg,
+              slowNotice: false,
+            }));
+          }
+          return;
+        }
+
+        if (job.status === 'FAILED_PERMANENT' || job.status === 'SKIPPED') {
+          stopPublishPoll();
+          bgPublishJobRef.current = null;
+          void loadJobs(true, jobId);
+          const errMsg = job.lastError ?? 'Publishing failed. Please review and try again.';
+          if (isBackground) {
+            toast.error('Post publish failed', {
+              message: errMsg,
+              action: { label: 'View Posted History', href: '/history' },
+            });
+          } else {
+            setPublishModal((prev) => ({
+              ...prev,
+              open: true,
+              phase: 'error',
+              errorMessage: errMsg,
+              slowNotice: false,
+            }));
+          }
+          return;
+        }
+
+        // Still APPROVED / PUBLISHING
+        const elapsedMs = Date.now() - startedAt;
+        if (!isBackground && elapsedMs >= 15000) {
+          setPublishModal((prev) => (prev.phase === 'publishing' ? { ...prev, slowNotice: true } : prev));
+        }
+        if (elapsedMs >= 120000) {
+          stopPublishPoll();
+          bgPublishJobRef.current = null;
+          if (!isBackground) {
+            setPublishModal((prev) => ({
+              ...prev,
+              phase: 'ambiguous_timeout',
+              errorMessage:
+                'Still waiting for LinkedIn confirmation. Check Posted History in a moment before retrying.',
+              slowNotice: false,
+            }));
+          }
+        }
+      } catch {
+        // Keep polling through transient network glitches
+      } finally {
+        inFlightCheck = false;
+      }
+    };
+
+    void pollOnce();
+    publishPollRef.current = window.setInterval(() => {
+      void pollOnce();
+    }, 1200);
+  }
+
+  async function executePublishNow(saveFirst: boolean) {
+    const jobId = publishModal.jobId ?? active?.id;
+    if (!jobId) return;
+
+    const headline = publishModal.headline;
+    bgPublishJobRef.current = null;
+    setPublishModal((prev) => ({
+      ...prev,
+      phase: 'publishing',
+      errorMessage: null,
+      slowNotice: false,
+    }));
+    setBusyAction('publish_now');
+
+    try {
+      if (saveFirst && active && active.id === jobId) {
+        const editRes = await fetch(`/api/jobs/${jobId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'edit',
+            content: editorText,
+            cardHeadline: headlineText || undefined,
+            cardSubtext: subtextText || undefined,
+            altText: altText || undefined,
+          }),
+        });
+        if (!editRes.ok) {
+          const editData = (await editRes.json().catch(() => ({}))) as { error?: string };
+          setPublishModal((prev) => ({
+            ...prev,
+            phase: 'error',
+            errorMessage: editData.error ?? 'Could not save your edits before publishing.',
+          }));
+          return;
+        }
+        setIsDirty(false);
+      }
+
+      const res = await fetch(`/api/jobs/${jobId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'publish_now' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setPublishModal((prev) => ({
+          ...prev,
+          phase: 'error',
+          errorMessage: data.error ?? 'Could not queue this post for LinkedIn publishing.',
+        }));
+        return;
+      }
+
+      void loadJobs(true, jobId);
+      startPublishPolling(jobId, headline);
+    } catch {
+      setPublishModal((prev) => ({
+        ...prev,
+        phase: 'error',
+        errorMessage: 'Network error while dispatching post to LinkedIn.',
+      }));
+    } finally {
+      setBusyAction(null);
+    }
+  }
 
   async function runAction(
     action:
       | 'edit'
       | 'approve'
-      | 'publish_now'
       | 'skip'
       | 'regenerate_image'
       | 'regenerate_draft'
@@ -163,24 +452,40 @@ export default function QueuePage() {
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string; imageSource?: string };
       if (!res.ok) {
-        setMessage(data.error ?? 'Action failed — please try again.');
+        const errText = data.error ?? 'Action failed — please try again.';
+        toast.error('Action failed', { message: errText });
         return;
       }
 
-      const labels: Record<string, string> = {
-        edit: 'Saved your edits.',
-        approve: 'Approved for scheduled publishing.',
-        publish_now: 'Queued for immediate LinkedIn publishing!',
-        skip: 'Skipped draft.',
-        regenerate_image: `Regenerated visual from your current post (${data.imageSource ?? regenImageMode}).`,
-        regenerate_draft: `Re-drafting in ${POST_FORMAT_META[regenFormat].label} format...`,
-        remove_media: 'Removed uploaded image.',
-        set_image_mode: 'Updated visual mode.',
+      const successLabels: Record<string, { title: string; message?: string; action?: { label: string; href: string } }> = {
+        edit: { title: 'Edits saved' },
+        approve: {
+          title: 'Approved for scheduled publishing',
+          message: `Scheduled for ${new Date(active.scheduledForUtc).toLocaleString()}.`,
+          action: { label: 'View Schedule', href: '/schedule' },
+        },
+        skip: { title: 'Draft skipped' },
+        regenerate_image: {
+          title: 'Visual regenerated',
+          message: `Built from your current post (${data.imageSource ?? regenImageMode}).`,
+        },
+        regenerate_draft: {
+          title: 'Re-drafting post...',
+          message: `Generating in ${POST_FORMAT_META[regenFormat].label} format.`,
+        },
+        remove_media: { title: 'Removed uploaded image' },
+        set_image_mode: {
+          title: extra?.imageMode === 'TEXT_ONLY' ? 'Switched to text-only post' : 'Updated visual mode',
+        },
       };
-      setMessage(labels[action] ?? `Updated draft (${action}).`);
+      const meta = successLabels[action] ?? { title: `Updated draft (${action}).` };
+      toast.success(meta.title, { message: meta.message, action: meta.action });
       await loadJobs(false, active.id);
+    } catch {
+      toast.error('Network error — please try again.');
     } finally {
       setBusyAction(null);
+      setConfirmState(null);
     }
   }
 
@@ -196,13 +501,13 @@ export default function QueuePage() {
         body: JSON.stringify({ action: 'attach_media', mediaId: uploaded.mediaId }),
       });
       if (!res.ok) {
-        setMessage('Uploaded image could not be attached to draft.');
+        toast.error('Could not attach uploaded image to draft.');
         return;
       }
-      setMessage('Custom image attached to this draft!');
+      toast.success('Custom image attached to this draft!');
       await loadJobs(false, active.id);
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Upload failed.');
+      toast.error(err instanceof Error ? err.message : 'Image upload failed.');
     } finally {
       setBusyAction(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -211,18 +516,25 @@ export default function QueuePage() {
 
   async function generateQuickDraft() {
     setMessage(null);
-    const res = await fetch('/api/jobs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    const data = (await res.json().catch(() => ({}))) as { error?: string; jobId?: string };
-    if (!res.ok) {
-      setMessage(data.error ?? 'Failed to enqueue draft.');
-      return;
+    setBusyAction('quick_draft');
+    try {
+      const res = await fetch('/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string; jobId?: string };
+      if (!res.ok) {
+        toast.error(data.error ?? 'Failed to enqueue draft.');
+        return;
+      }
+      toast.info('Draft queued from top trend', { message: 'Auto-refreshing as soon as it is ready.' });
+      await loadJobs(false, data.jobId);
+    } catch {
+      toast.error('Network error queueing draft.');
+    } finally {
+      setBusyAction(null);
     }
-    setMessage('Draft queued from top trending topic! Auto-refreshing...');
-    await loadJobs(false, data.jobId);
   }
 
   return (
@@ -244,10 +556,16 @@ export default function QueuePage() {
           </button>
           <button
             type="button"
+            disabled={busyAction === 'quick_draft'}
             onClick={() => void generateQuickDraft()}
-            className="inline-flex items-center gap-2 rounded-full bg-[#2563eb] px-5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#1d4ed8]"
+            className="inline-flex items-center gap-2 rounded-full bg-[#2563eb] px-5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#1d4ed8] disabled:opacity-60"
           >
-            <Sparkles className="h-3.5 w-3.5" /> Quick Draft from Trend
+            {busyAction === 'quick_draft' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            Quick Draft from Trend
           </button>
         </div>
       </div>
@@ -475,9 +793,7 @@ export default function QueuePage() {
                     <button
                       type="button"
                       disabled={busyAction !== null}
-                      onClick={() =>
-                        void runAction('set_image_mode', { imageMode: 'TEXT_ONLY' })
-                      }
+                      onClick={() => setConfirmState('text_only')}
                       className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600"
                     >
                       <Trash2 className="h-3.5 w-3.5" /> Text Only
@@ -504,13 +820,19 @@ export default function QueuePage() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <input
                   value={headlineText}
-                  onChange={(e) => setHeadlineText(e.target.value)}
+                  onChange={(e) => {
+                    setHeadlineText(e.target.value);
+                    setIsDirty(true);
+                  }}
                   placeholder="Card headline"
                   className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#2563eb]"
                 />
                 <input
                   value={altText}
-                  onChange={(e) => setAltText(e.target.value)}
+                  onChange={(e) => {
+                    setAltText(e.target.value);
+                    setIsDirty(true);
+                  }}
                   placeholder="Accessible alt text"
                   className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#2563eb]"
                 />
@@ -548,7 +870,7 @@ export default function QueuePage() {
               <button
                 type="button"
                 disabled={!active.content || busyAction !== null}
-                onClick={() => void runAction('publish_now')}
+                onClick={openPublishModal}
                 className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-40"
               >
                 <Send className="h-3.5 w-3.5" /> Publish Now
@@ -556,7 +878,7 @@ export default function QueuePage() {
               <button
                 type="button"
                 disabled={busyAction !== null}
-                onClick={() => void runAction('skip')}
+                onClick={() => setConfirmState('skip')}
                 className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-500 hover:text-rose-600"
               >
                 <SkipForward className="h-3.5 w-3.5" /> Skip
@@ -571,13 +893,76 @@ export default function QueuePage() {
         initialTab="CUSTOM"
         onClose={() => setComposerOpen(false)}
         onSuccess={({ jobId, reviewMode }) => {
-          setMessage(
+          toast.success(
             reviewMode === 'AUTO'
-              ? 'Custom post queued for generation & auto-publish!'
-              : 'Custom draft queued! Auto-refreshing...',
+              ? 'Custom post queued for generation & auto-publish'
+              : 'Custom draft queued',
+            {
+              message:
+                reviewMode === 'AUTO'
+                  ? 'We will notify you when it finishes publishing.'
+                  : 'Auto-refreshing queue as soon as your draft is ready.',
+            },
           );
           void loadJobs(false, jobId);
         }}
+      />
+
+      <PublishStatusModal
+        open={publishModal.open}
+        phase={publishModal.phase}
+        headline={publishModal.headline}
+        imageModeLabel={publishModal.imageModeLabel}
+        characterCount={publishModal.characterCount}
+        isDirty={isDirty}
+        permalink={publishModal.permalink}
+        publishedAt={publishModal.publishedAt}
+        errorMessage={publishModal.errorMessage}
+        slowNotice={publishModal.slowNotice}
+        onConfirmPublish={(saveFirst) => void executePublishNow(saveFirst)}
+        onContinueInBackground={() => {
+          if (publishModal.jobId) {
+            bgPublishJobRef.current = {
+              id: publishModal.jobId,
+              headline: publishModal.headline,
+            };
+          }
+          setPublishModal((prev) => ({ ...prev, open: false }));
+          toast.info('Publishing in background', {
+            message: 'You will get a notification as soon as LinkedIn confirms.',
+          });
+        }}
+        onRetry={() => {
+          setPublishModal((prev) => ({ ...prev, phase: 'confirm', errorMessage: null }));
+        }}
+        onClose={() => {
+          if (publishModal.phase !== 'publishing') {
+            stopPublishPoll();
+            setPublishModal(INITIAL_PUBLISH_MODAL);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmState === 'skip'}
+        tone="warning"
+        title="Skip this draft?"
+        description="This post will be marked as skipped and will not be published. You can still find and re-draft it later in Posted History."
+        confirmLabel="Skip Draft"
+        busy={busyAction === 'skip'}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => runAction('skip')}
+      />
+
+      <ConfirmDialog
+        open={confirmState === 'text_only'}
+        tone="danger"
+        title="Switch to text-only post?"
+        description="This will remove the attached image from this draft and publish commentary only. You can upload or regenerate a visual again afterward."
+        confirmLabel="Remove Image"
+        busy={busyAction === 'set_image_mode'}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => runAction('set_image_mode', { imageMode: 'TEXT_ONLY' })}
       />
     </AppShell>
   );

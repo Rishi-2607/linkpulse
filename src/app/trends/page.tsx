@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import { useToast } from '@/components/ToastProvider';
 import PostComposerModal, {
   type ComposerInitialTrend,
 } from '@/components/PostComposerModal';
@@ -51,6 +52,7 @@ function formatRelativeTime(iso?: string): string {
 }
 
 export default function TrendsPage() {
+  const toast = useToast();
   const [topics, setTopics] = useState<TrendItem[]>([]);
   const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
   const [sourcesAvailable, setSourcesAvailable] = useState<string[]>([]);
@@ -110,20 +112,29 @@ export default function TrendsPage() {
           error?: string;
         };
         if (!res.ok) {
-          setMsg(data.error ?? 'Could not reach upstream trend feeds right now.');
+          const errText = data.error ?? 'Could not reach upstream trend feeds right now.';
+          setMsg(errText);
+          toast.error('Trend refresh failed', { message: errText });
           return;
         }
         setTopics(data.topics ?? []);
         if (data.categoryCounts) setCategoryCounts(data.categoryCounts);
         if (data.sourcesAvailable) setSourcesAvailable(data.sourcesAvailable);
+        if (opts?.refresh) {
+          toast.success('Trends refreshed', {
+            message: `Loaded ${(data.topics ?? []).length} stories.`,
+          });
+        }
       } catch {
-        setMsg('Could not reach upstream trend feeds right now.');
+        const errText = 'Could not reach upstream trend feeds right now.';
+        setMsg(errText);
+        toast.error(errText);
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [niche, sourceFilter, sortBy, query],
+    [niche, sourceFilter, sortBy, query, toast],
   );
 
   useEffect(() => {
@@ -491,10 +502,24 @@ export default function TrendsPage() {
         onClose={() => setComposerOpen(false)}
         onSuccess={({ reviewMode }) => {
           setQueuedMode(reviewMode);
-          setMsg(
+          const message =
             reviewMode === 'AUTO'
               ? 'Post queued for generation and automatic publishing! Check Posted History shortly.'
-              : 'Draft queued! Open Approval Queue to preview, edit, or tweak the image.',
+              : 'Draft queued! Open Approval Queue to preview, edit, or tweak the image.';
+          setMsg(message);
+          toast.success(
+            reviewMode === 'AUTO' ? 'Post queued for auto-publish' : 'Draft queued',
+            {
+              message:
+                reviewMode === 'AUTO'
+                  ? 'We will notify you when LinkedIn confirms publishing.'
+                  : 'Open Approval Queue to preview, edit, or publish.',
+              action:
+                reviewMode === 'AUTO'
+                  ? { label: 'View Posted History', href: '/history' }
+                  : { label: 'Open Approval Queue', href: '/queue' },
+              durationMs: 7000,
+            },
           );
         }}
       />

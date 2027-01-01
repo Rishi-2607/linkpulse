@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import ConfirmDialog from '@/components/ConfirmDialog';
+import { useToast } from '@/components/ToastProvider';
 import { CheckCircle2, KeyRound, ShieldAlert, Trash2 } from 'lucide-react';
 import { POST_FORMAT_LIST, type ImageMode, type PostFormat } from '@/lib/post-formats';
 import { ALL_NICHE_IDS } from '@/lib/trends/categories';
@@ -18,6 +20,7 @@ interface LinkedInStatus {
 }
 
 export default function SettingsPage() {
+  const toast = useToast();
   const [approvalMode, setApprovalMode] = useState<'MANUAL' | 'AUTO'>('MANUAL');
   const [imageMode, setImageMode] = useState<ImageMode>('AI_IMAGE');
   const [defaultPostFormat, setDefaultPostFormat] = useState<PostFormat>('RANDOM');
@@ -32,7 +35,8 @@ export default function SettingsPage() {
   const [apiKey, setApiKey] = useState('');
   const [accountId, setAccountId] = useState('');
   const [savedCreds, setSavedCreds] = useState<Array<{ provider: string; isValid: boolean }>>([]);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'disconnect_linkedin' | 'delete_account' | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   useEffect(() => {
     fetch('/api/linkedin/status')
@@ -67,62 +71,97 @@ export default function SettingsPage() {
   }, []);
 
   async function savePreferences() {
-    setMsg(null);
     const bannedPhrases = bannedText
       .split(',')
       .map((s) => s.trim())
       .filter((s) => s.length >= 2);
 
-    const res = await fetch('/api/preferences', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        approvalMode,
-        imageMode,
-        defaultPostFormat,
-        visibility,
-        niches,
-        tone,
-        bannedPhrases,
-        brandTheme: {
-          background: '#0F172A',
-          surface: '#1E293B',
-          accent,
-          textPrimary: '#FFFFFF',
-          textMuted: '#CBD5E1',
-          handle,
-        },
-      }),
-    });
-    setMsg(res.ok ? 'Preferences saved.' : 'Sign in with LinkedIn on /login to save preferences.');
-  }
-
-  async function saveByok() {
-    setMsg(null);
-    const res = await fetch('/api/credentials', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider, apiKey, accountId: accountId || undefined }),
-    });
-    if (res.ok) {
-      setMsg(`Saved encrypted ${provider} BYOK key.`);
-      setApiKey('');
-      const refreshed = await fetch('/api/credentials').then((r) => r.json()) as {
-        credentials?: Array<{ provider: string; isValid: boolean }>;
-      };
-      setSavedCreds(refreshed.credentials ?? []);
-    } else {
-      setMsg('Failed to save API key. Check sign-in status and key length.');
+    try {
+      const res = await fetch('/api/preferences', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          approvalMode,
+          imageMode,
+          defaultPostFormat,
+          visibility,
+          niches,
+          tone,
+          bannedPhrases,
+          brandTheme: {
+            background: '#0F172A',
+            surface: '#1E293B',
+            accent,
+            textPrimary: '#FFFFFF',
+            textMuted: '#CBD5E1',
+            handle,
+          },
+        }),
+      });
+      if (res.ok) {
+        toast.success('Preferences saved.');
+      } else {
+        toast.error('Could not save preferences', {
+          message: 'Sign in with LinkedIn on /login to save preferences.',
+        });
+      }
+    } catch {
+      toast.error('Network error saving preferences.');
     }
   }
 
-  async function deleteAccount() {
-    const confirmed = window.confirm(
-      'Permanently delete your LinkPulse account, tokens, schedules, and history?',
-    );
-    if (!confirmed) return;
-    const res = await fetch('/api/account', { method: 'DELETE' });
-    setMsg(res.ok ? 'Account deleted.' : 'Could not delete account.');
+  async function saveByok() {
+    try {
+      const res = await fetch('/api/credentials', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider, apiKey, accountId: accountId || undefined }),
+      });
+      if (res.ok) {
+        toast.success(`Saved encrypted ${provider} BYOK key.`);
+        setApiKey('');
+        const refreshed = await fetch('/api/credentials').then((r) => r.json()) as {
+          credentials?: Array<{ provider: string; isValid: boolean }>;
+        };
+        setSavedCreds(refreshed.credentials ?? []);
+      } else {
+        toast.error('Failed to save API key', {
+          message: 'Check sign-in status and key length.',
+        });
+      }
+    } catch {
+      toast.error('Network error saving API key.');
+    }
+  }
+
+  async function handleConfirmDangerAction() {
+    if (!confirmAction) return;
+    setConfirmBusy(true);
+    try {
+      if (confirmAction === 'disconnect_linkedin') {
+        const res = await fetch('/api/linkedin/disconnect', { method: 'POST' });
+        if (res.ok) {
+          toast.warning('LinkedIn disconnected', {
+            message: 'All recurring schedules have been paused.',
+          });
+          setLiStatus((prev) => (prev ? { ...prev, connected: false, status: 'REVOKED' } : prev));
+        } else {
+          toast.error('Could not disconnect LinkedIn', { message: 'Sign in first.' });
+        }
+      } else {
+        const res = await fetch('/api/account', { method: 'DELETE' });
+        if (res.ok) {
+          toast.success('Account deleted.');
+        } else {
+          toast.error('Could not delete account.');
+        }
+      }
+    } catch {
+      toast.error('Network error — please try again.');
+    } finally {
+      setConfirmBusy(false);
+      setConfirmAction(null);
+    }
   }
 
   return (
@@ -130,11 +169,6 @@ export default function SettingsPage() {
       title="Settings"
       subtitle="Brand card styling, publishing mode, LinkedIn connection, encrypted BYOK AI keys, and account privacy."
     >
-      {msg && (
-        <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-slate-800">
-          {msg}
-        </div>
-      )}
 
       <div className="space-y-6">
         {/* Preferences & Branding */}
@@ -305,15 +339,7 @@ export default function SettingsPage() {
             {liStatus?.connected && (
               <button
                 type="button"
-                onClick={async () => {
-                  const res = await fetch('/api/linkedin/disconnect', { method: 'POST' });
-                  if (res.ok) {
-                    setMsg('LinkedIn disconnected and schedules paused.');
-                    setLiStatus({ ...liStatus, connected: false, status: 'REVOKED' });
-                  } else {
-                    setMsg('Sign in first.');
-                  }
-                }}
+                onClick={() => setConfirmAction('disconnect_linkedin')}
                 className="rounded-full border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:border-rose-300 hover:text-rose-600"
               >
                 Disconnect LinkedIn
@@ -385,13 +411,34 @@ export default function SettingsPage() {
           </p>
           <button
             type="button"
-            onClick={deleteAccount}
+            onClick={() => setConfirmAction('delete_account')}
             className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-700"
           >
             <Trash2 className="h-3.5 w-3.5" /> Delete Account Permanently
           </button>
         </section>
       </div>
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        tone={confirmAction === 'delete_account' ? 'danger' : 'warning'}
+        title={
+          confirmAction === 'delete_account'
+            ? 'Delete your LinkPulse account?'
+            : 'Disconnect LinkedIn?'
+        }
+        description={
+          confirmAction === 'delete_account'
+            ? 'This permanently deletes your account, encrypted LinkedIn token, BYOK AI keys, schedules, stored media, and history. This cannot be undone.'
+            : 'Your stored LinkedIn publishing token will be revoked and all recurring schedules will be paused until you reconnect.'
+        }
+        confirmLabel={
+          confirmAction === 'delete_account' ? 'Delete Permanently' : 'Disconnect LinkedIn'
+        }
+        busy={confirmBusy}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => handleConfirmDangerAction()}
+      />
     </AppShell>
   );
 }

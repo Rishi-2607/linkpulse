@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { signOut } from 'next-auth/react';
+import NotificationBell from '@/components/NotificationBell';
 
 interface LinkedInStatus {
   connected: boolean;
@@ -65,7 +66,7 @@ export default function AppShell({
     <div className="min-h-screen bg-[#f8fafc] text-[#0f172a]">
       {/* Desktop Sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-slate-200 bg-white lg:flex">
-        <div className="flex h-16 items-center gap-2.5 border-b border-slate-100 px-5">
+        <div className="flex h-16 items-center justify-between border-b border-slate-100 px-5">
           <Link href="/" className="flex items-center gap-2.5 font-bold tracking-tight text-slate-900">
             <img
               src="/logo.png"
@@ -74,6 +75,7 @@ export default function AppShell({
             />
             <span>LinkPulse</span>
           </Link>
+          <NotificationBell />
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
@@ -170,14 +172,17 @@ export default function AppShell({
           />
           LinkPulse
         </Link>
-        <button
-          type="button"
-          onClick={() => setMobileOpen((prev) => !prev)}
-          aria-label="Toggle navigation menu"
-          className="rounded-lg border border-slate-200 p-2 text-slate-700"
-        >
-          {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-        </button>
+        <div className="flex items-center gap-2">
+          <NotificationBell compact />
+          <button
+            type="button"
+            onClick={() => setMobileOpen((prev) => !prev)}
+            aria-label="Toggle navigation menu"
+            className="rounded-lg border border-slate-200 p-2 text-slate-700"
+          >
+            {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          </button>
+        </div>
       </header>
 
       {mobileOpen && (

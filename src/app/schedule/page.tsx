@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import ConfirmDialog from '@/components/ConfirmDialog';
+import { useToast } from '@/components/ToastProvider';
 import { CalendarClock, Plus, Trash2 } from 'lucide-react';
 import { POST_FORMAT_LIST, POST_FORMAT_META, type ImageMode, type PostFormat } from '@/lib/post-formats';
 import { TREND_CATEGORIES, getCategoryLabel } from '@/lib/trends/categories';
@@ -25,6 +27,7 @@ interface ScheduleRow {
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export default function SchedulePage() {
+  const toast = useToast();
   const [rows, setRows] = useState<ScheduleRow[]>([]);
   const [label, setLabel] = useState('Morning Tech Insight');
   const [daysOfWeek, setDaysOfWeek] = useState<number[]>([1, 3, 5]);
@@ -37,6 +40,8 @@ export default function SchedulePage() {
   const [reviewOverride, setReviewOverride] = useState<string>('');
   const [approvalMode, setApprovalMode] = useState<'MANUAL' | 'AUTO' | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ScheduleRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   async function loadSchedules() {
     const res = await fetch('/api/schedules');
@@ -62,51 +67,74 @@ export default function SchedulePage() {
 
   async function addSchedule() {
     setMsg(null);
-    const res = await fetch('/api/schedules', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        label,
-        daysOfWeek,
-        localTime,
-        timezone,
-        leadTimeMinutes,
-        nicheFilterOverride: nicheOverride ? [nicheOverride] : null,
-        postFormatOverride: formatOverride || null,
-        imageModeOverride: imageOverride || null,
-        approvalModeOverride: reviewOverride || null,
-      }),
-    });
-    if (!res.ok) {
-      setMsg('Could not create schedule. Check fields and auth status.');
-      return;
+    try {
+      const res = await fetch('/api/schedules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          label,
+          daysOfWeek,
+          localTime,
+          timezone,
+          leadTimeMinutes,
+          nicheFilterOverride: nicheOverride ? [nicheOverride] : null,
+          postFormatOverride: formatOverride || null,
+          imageModeOverride: imageOverride || null,
+          approvalModeOverride: reviewOverride || null,
+        }),
+      });
+      if (!res.ok) {
+        toast.error('Could not create schedule', { message: 'Check fields and sign-in status.' });
+        return;
+      }
+      toast.success('Schedule created', {
+        message: `${label} at ${localTime} (${timezone}). Next UTC slot computed automatically.`,
+      });
+      await loadSchedules();
+    } catch {
+      toast.error('Network error while creating schedule.');
     }
-    setMsg('Schedule created! Next UTC slot computed automatically.');
-    await loadSchedules();
   }
 
   async function toggleEnabled(row: ScheduleRow) {
     setMsg(null);
-    const res = await fetch('/api/schedules', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: row.id, enabled: !row.enabled }),
-    });
-    if (!res.ok) {
-      setMsg('Failed to update schedule.');
-      return;
+    try {
+      const res = await fetch('/api/schedules', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: row.id, enabled: !row.enabled }),
+      });
+      if (!res.ok) {
+        toast.error('Failed to update schedule.');
+        return;
+      }
+      toast.success(row.enabled ? 'Schedule paused' : 'Schedule enabled', {
+        message: row.label,
+      });
+      await loadSchedules();
+    } catch {
+      toast.error('Network error while updating schedule.');
     }
-    await loadSchedules();
   }
 
-  async function removeSchedule(id: string) {
+  async function confirmRemoveSchedule() {
+    if (!pendingDelete) return;
+    setDeleting(true);
     setMsg(null);
-    const res = await fetch(`/api/schedules?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (!res.ok) {
-      setMsg('Failed to delete schedule.');
-      return;
+    try {
+      const res = await fetch(`/api/schedules?id=${encodeURIComponent(pendingDelete.id)}`, { method: 'DELETE' });
+      if (!res.ok) {
+        toast.error('Failed to delete schedule.');
+        return;
+      }
+      toast.success('Schedule deleted', { message: pendingDelete.label });
+      await loadSchedules();
+    } catch {
+      toast.error('Network error while deleting schedule.');
+    } finally {
+      setDeleting(false);
+      setPendingDelete(null);
     }
-    await loadSchedules();
   }
 
   return (
@@ -308,7 +336,7 @@ export default function SchedulePage() {
                 <button
                   type="button"
                   aria-label="Delete schedule"
-                  onClick={() => removeSchedule(row.id)}
+                  onClick={() => setPendingDelete(row)}
                   className="rounded-full border border-slate-200 p-2 text-slate-500 hover:text-rose-600"
                 >
                   <Trash2 className="h-4 w-4" />
@@ -318,6 +346,17 @@ export default function SchedulePage() {
           ))
         )}
       </div>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        tone="danger"
+        title="Delete this schedule?"
+        description={`Stop recurring posts for "${pendingDelete?.label ?? 'this schedule'}"? Existing drafts in your queue will not be removed.`}
+        confirmLabel="Delete Schedule"
+        busy={deleting}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => confirmRemoveSchedule()}
+      />
     </AppShell>
   );
 }

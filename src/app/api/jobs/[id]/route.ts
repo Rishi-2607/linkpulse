@@ -7,6 +7,7 @@ import { decryptSecret } from '@/lib/crypto';
 import { enqueueInternalJob } from '@/lib/qstash';
 import { generatePostVisual } from '@/lib/ai/image';
 import { savePostMedia } from '@/lib/media';
+import { buildLinkedInPermalink } from '@/lib/linkedin/permalink';
 import {
   ALL_POST_FORMATS,
   IMAGE_MODES,
@@ -57,7 +58,36 @@ function withResolvedImageUrl(job: typeof postJobs.$inferSelect) {
     : job.imageModeUsed === 'TEXT_ONLY' || job.requestedImageMode === 'TEXT_ONLY'
       ? null
       : job.imageUrl ?? (job.cardHeadline ? `/api/jobs/${job.id}/card-preview` : null);
-  return { ...job, imageUrl, hasCustomMedia: Boolean(job.mediaId) };
+  return {
+    ...job,
+    imageUrl,
+    hasCustomMedia: Boolean(job.mediaId),
+    permalink: buildLinkedInPermalink(job.linkedinPostUrn, job.isDryRun),
+  };
+}
+
+export async function GET(
+  _request: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  const userId = await getAuthenticatedUserId();
+  if (!userId) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const { id } = await context.params;
+  const db = getDb();
+  const [job] = await db
+    .select()
+    .from(postJobs)
+    .where(and(eq(postJobs.id, id), eq(postJobs.userId, userId)))
+    .limit(1);
+
+  if (!job) {
+    return NextResponse.json({ error: 'Post job not found.' }, { status: 404 });
+  }
+
+  return NextResponse.json({ job: withResolvedImageUrl(job) });
 }
 
 export async function PATCH(
@@ -296,13 +326,17 @@ export async function PATCH(
       .where(and(eq(postJobs.id, id), eq(postJobs.userId, userId)))
       .returning();
 
-    await enqueueInternalJob({
+    const enqueueResult = await enqueueInternalJob({
       path: '/api/internal/post-publish',
       body: { jobId: id },
       deduplicationId: `publish-now-${id}-${Date.now()}`,
     });
 
-    return NextResponse.json({ ok: true, job: updated ? withResolvedImageUrl(updated) : null });
+    return NextResponse.json({
+      ok: true,
+      enqueueMode: enqueueResult.mode ?? 'qstash',
+      job: updated ? withResolvedImageUrl(updated) : null,
+    });
   }
 
   if (data.action === 'skip') {

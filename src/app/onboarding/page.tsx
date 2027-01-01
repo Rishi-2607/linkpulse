@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import { useToast } from '@/components/ToastProvider';
 import { CheckCircle2, ArrowRight, ArrowLeft } from 'lucide-react';
 import { POST_FORMAT_LIST, type ImageMode, type PostFormat } from '@/lib/post-formats';
 import { ALL_NICHE_IDS } from '@/lib/trends/categories';
@@ -19,6 +20,7 @@ const DAYS = [
 ];
 
 export default function OnboardingPage() {
+  const toast = useToast();
   const [step, setStep] = useState(1);
   const [niches, setNiches] = useState<string[]>(['nextjs', 'react', 'ai-ml']);
   const [tone, setTone] = useState('insightful builder');
@@ -102,14 +104,25 @@ export default function OnboardingPage() {
       });
 
       if (prefRes.status === 401 || schedRes.status === 401) {
-        setStatusMsg('Sign in first on /login to persist preferences and schedules.');
+        const text = 'Sign in first on /login to persist preferences and schedules.';
+        setStatusMsg(text);
+        toast.warning('Sign in required', { message: text, action: { label: 'Go to Login', href: '/login' } });
       } else if (!prefRes.ok || !schedRes.ok) {
-        setStatusMsg('Could not save setup—verify database env vars and retry.');
+        const text = 'Could not save setup—verify database env vars and retry.';
+        setStatusMsg(text);
+        toast.error('Setup failed', { message: text });
       } else {
-        setStatusMsg('Workspace configured! Head to Dashboard or Queue to generate your first draft.');
+        const text = 'Workspace configured! Head to Dashboard or Queue to generate your first draft.';
+        setStatusMsg(text);
+        toast.success('Workspace configured!', {
+          message: 'Your preferences and schedule are saved.',
+          action: { label: 'Open Queue', href: '/queue' },
+        });
       }
     } catch {
-      setStatusMsg('Network error while saving setup.');
+      const text = 'Network error while saving setup.';
+      setStatusMsg(text);
+      toast.error(text);
     } finally {
       setSaving(false);
     }
